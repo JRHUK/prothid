@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Prothid</string>
+<key>CFBundleExecutable</key><string>Prothid</string>
+<key>CFBundleIdentifier</key><string>app.prothid.irc</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>Prothid.icns</string>
+<key>CFBundleShortVersionString</key><string>0.9.4</string>
+<key>CFBundleVersion</key><string>17</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSLocalNetworkUsageDescription</key><string>Prothid connects to local IRC servers when you choose a local server address.</string>
+</dict></plist>

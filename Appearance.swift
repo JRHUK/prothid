@@ -1,0 +1,338 @@
+import AppKit
+
+private final class Choice:NSPopUpButton {
+    var showPalette = false
+    override func mouseDown(with event:NSEvent) { performClick(nil) }
+    override func performClick(_ sender:Any?) {
+        guard let panel = window as? SquarePanel,let view = panel.contentView else { return }
+        let options = NSMenu()
+        for (index,name) in itemTitles.enumerated() {
+            let item = options.addItem(withTitle:name,action:#selector(selectChoice(_:)),keyEquivalent:"")
+            if showPalette {
+                let swatch = palette(index).map(rgb)
+                item.image = NSImage(size:NSSize(width:16,height:16),flipped:true) { rect in
+                    fill(rect,shade)
+                    fill(rect.insetBy(dx:1,dy:1),swatch[0])
+                    for i in 1...3 {
+                        fill(NSRect(x:3,y:i*4,width:i == 2 ? 7 : 10,height:2),swatch[i])
+                    }
+                    return true
+                }
+            }
+            item.target = self
+            item.tag = index
+        }
+        panel.dropdown.present(options,on:view,x:frame.minX,y:view.bounds.height-frame.minY,width:frame.width)
+    }
+    @objc private func selectChoice(_ item:NSMenuItem) {
+        selectItem(at:item.tag)
+        sendAction(action,to:target)
+    }
+    override func draw(_ rect:NSRect) {
+        fill(bounds,shade)
+        fill(bounds.insetBy(dx:1,dy:1),selectionFill)
+        label(titleOfSelectedItem ?? "",NSRect(x:7,y:0,width:bounds.width-29,height:bounds.height))
+        let arrow = NSRect(x:bounds.width-22,y:1,width:21,height:bounds.height-2)
+        fill(arrow,isHighlighted ? accent : divider)
+        label("▾",arrow,white,uiFont(15),center:true)
+    }
+}
+
+final class SquareButton:NSButton {
+    var checkbox = false
+    var primary = false
+    override func draw(_ rect:NSRect) {
+        if title == "×" {
+            fill(bounds,isHighlighted ? selectionFill : divider)
+            windowMark(title,bounds,white)
+        } else if primary {
+            fill(bounds,isHighlighted ? rgb(0x9285d5) : accent)
+            label(title,bounds,canvas,uiFont(13,true),center:true)
+        } else if !checkbox {
+            fill(bounds,shade)
+            fill(bounds.insetBy(dx:1,dy:1),isHighlighted ? divider : selectionFill)
+            label(title,bounds,white,uiFont(),center:true)
+        } else {
+            let box = NSRect(x:1,y:4,width:15,height:15)
+            fill(box,shade)
+            fill(box.insetBy(dx:1,dy:1),selectionFill)
+            if state == .on { label("✓",box,accent,uiFont(14,true),center:true) }
+            label(title,NSRect(x:22,y:0,width:bounds.width-22,height:bounds.height))
+        }
+    }
+}
+
+private final class Swatch:NSColorWell {
+    override func mouseDown(with event:NSEvent) {
+        guard let panel = window as? SquarePanel,let view = panel.contentView else { return }
+        let menu = NSMenu()
+        for (i,title) in (inkNames + ["Custom hex…"]).enumerated() {
+            let item = menu.addItem(withTitle:title,action:#selector(pick(_:)),keyEquivalent:"")
+            item.target = self
+            item.tag = i
+            if inks.indices.contains(i) { item.image = colourChip(i) }
+        }
+        panel.dropdown.present(menu,on:view,x:frame.maxX+3,y:36,width:146)
+    }
+    @objc private func pick(_ item:NSMenuItem) {
+        if inks.indices.contains(item.tag) { color = inks[item.tag] }
+        else {
+            let initial = String(format:"#%06X",palette(theme)[tag])
+            let dialog = PromptPanel("Custom colour",action:"Apply",rows:[("Hex colour",initial)])
+            func hex(_ value:String) -> Int? {
+                let text = value.hasPrefix("#") ? value.dropFirst() : value[...]
+                return text.count == 6 && text.allSatisfy(\.isHexDigit) ? Int(text,radix:16) : nil
+            }
+            guard let result = dialog.run(over:window,check:{ hex($0[0]) == nil ? "Enter six hexadecimal digits, for example #009300." : nil }),
+                  let value = hex(result[0]) else { return }
+            color = rgb(value)
+        }
+        sendAction(action,to:target)
+    }
+    override func draw(_ rect:NSRect) {
+        fill(bounds,isActive ? inks[12] : shade)
+        fill(bounds.insetBy(dx:1,dy:1),selectionFill)
+        fill(bounds.insetBy(dx:3,dy:3),color)
+    }
+}
+
+private final class PanelSurface:NSView {
+    override func draw(_ rect:NSRect) {
+        fill(bounds,rgb(0x414348))
+        fill(bounds.insetBy(dx:1,dy:1),canvas)
+        let bar = NSRect(x:0,y:bounds.height-34,width:bounds.width,height:34)
+        fill(bar,divider)
+        label(window?.title ?? "",bar.insetBy(dx:13,dy:0),white,uiFont(14,true))
+    }
+    override func mouseDown(with event:NSEvent) {
+        if convert(event.locationInWindow,from:nil).y >= bounds.height-34 { window?.performDrag(with:event) }
+    }
+}
+
+class SquarePanel:NSPanel {
+    override var canBecomeKey:Bool { true }
+    let dropdown = Dropdown()
+    init(_ heading:String,width:CGFloat,height:CGFloat) {
+        super.init(contentRect:NSRect(x:0,y:0,width:width,height:height),styleMask:.borderless,backing:.buffered,defer:false)
+        title = heading
+        isReleasedWhenClosed = false
+        animationBehavior = .none
+        appearance = NSAppearance(named:.darkAqua)
+        acceptsMouseMovedEvents = true
+        contentView = PanelSurface(frame:NSRect(x:0,y:0,width:width,height:height))
+        let close = SquareButton(title:"×",target:self,action:#selector(cancelOperation(_:)))
+        close.frame = NSRect(x:width-34,y:height-34,width:34,height:34)
+        close.setAccessibilityLabel("Close " + heading)
+        contentView?.addSubview(close)
+    }
+    override func sendEvent(_ event:NSEvent) {
+        if let view = contentView, dropdown.handle(event,in:view) { return }
+        super.sendEvent(event)
+    }
+    override func resignKey() { dropdown.dismiss(); super.resignKey() }
+    override func cancelOperation(_ sender:Any?) { close() }
+    override func close() { dropdown.dismiss(); super.close() }
+    func place(over window:NSWindow?) {
+        guard let parent = window,let screen = parent.screen else { center(); return }
+        let rect = NSRect(x:floor(parent.frame.midX-frame.width/2),y:floor(parent.frame.midY-frame.height/2),width:frame.width,height:frame.height)
+        let visible = screen.visibleFrame
+        setFrameOrigin(NSPoint(x:max(visible.minX,min(visible.maxX-frame.width,rect.minX)),y:max(visible.minY,min(visible.maxY-frame.height,rect.minY))))
+    }
+}
+
+final class PromptPanel:SquarePanel {
+    private(set) var fields = [NSTextField]()
+    let tls = SquareButton(checkboxWithTitle:"Use TLS encryption",target:nil,action:nil)
+    private let feedback = NSTextField(labelWithString:"")
+    private var validate:([String])->String? = { _ in nil }
+    private let primary:SquareButton
+    init(_ heading:String, action:String, rows:[(String,String)], connection:Bool = false) {
+        primary = SquareButton(title:action,target:nil,action:nil)
+        let h = 145+rows.count*38+(connection ? 40 : 0)
+        super.init(heading,width:440,height:CGFloat(h))
+        let view = contentView!
+        for (i,row) in rows.enumerated() {
+            let y = h-82-i*38
+            let name = NSTextField(labelWithString:row.0)
+            name.font = uiFont()
+            name.frame = NSRect(x:18,y:y+3,width:100,height:20)
+            view.addSubview(name)
+            let border = NSView(frame:NSRect(x:120,y:y,width:300,height:28))
+            border.wantsLayer = true
+            border.layer?.backgroundColor = selectionFill.cgColor
+            border.layer?.borderWidth = 1
+            border.layer?.borderColor = shade.cgColor
+            view.addSubview(border)
+            let field = NSTextField(string:row.1)
+            field.isBordered = false
+            field.backgroundColor = selectionFill
+            field.textColor = white
+            field.focusRingType = .none
+            field.font = uiFont(14)
+            field.frame = NSRect(x:127,y:y+4,width:286,height:19)
+            field.setAccessibilityLabel(row.0)
+            field.target = self
+            field.action = #selector(accept)
+            field.cell?.usesSingleLineMode = true
+            if row.0 == "Channel" { field.placeholderString = connection ? "#channel (optional)" : "#channel" }
+            view.addSubview(field)
+            fields.append(field)
+        }
+        if connection {
+            tls.checkbox = true
+            tls.state = .on
+            tls.frame = NSRect(x:119,y:98,width:300,height:23)
+            view.addSubview(tls)
+            feedback.stringValue = "Connecting ends this session\nand clears its scrollback."
+        }
+        feedback.frame = NSRect(x:118,y:58,width:304,height:34)
+        feedback.font = uiFont(12)
+        feedback.textColor = secondary
+        feedback.maximumNumberOfLines = 2
+        feedback.lineBreakMode = .byWordWrapping
+        view.addSubview(feedback)
+        let cancel = SquareButton(title:"Cancel",target:self,action:#selector(cancelOperation(_:)))
+        primary.target = self
+        primary.action = #selector(accept)
+        primary.primary = true
+        primary.keyEquivalent = "\r"
+        cancel.keyEquivalent = "\u{1b}"
+        for (i,button) in [cancel,primary].enumerated() {
+            button.frame = NSRect(x:208+i*110,y:20,width:102,height:30)
+            view.addSubview(button)
+        }
+        initialFirstResponder = fields.first
+    }
+    private var values:[String] { fields.map { $0.stringValue.trimmingCharacters(in:.whitespacesAndNewlines) } }
+    func run(over parent:NSWindow?,check:@escaping ([String])->String?) -> [String]? {
+        validate = check
+        place(over:parent)
+        defer { orderOut(nil) }
+        return NSApp.runModal(for:self) == .OK ? values : nil
+    }
+    override func cancelOperation(_ sender:Any?) { NSApp.stopModal(withCode:.cancel) }
+    @objc private func accept() {
+        if let message = validate(values) {
+            feedback.textColor = danger
+            feedback.stringValue = message
+        } else { NSApp.stopModal(withCode:.OK) }
+    }
+}
+
+final class AppearancePanel: SquarePanel {
+    private weak var desk:Desk?
+    private let presets = Choice(), fonts = Choice(), sizes = Choice(), spacing = Choice()
+    private let smoothing = SquareButton(checkboxWithTitle:"Smooth text",target:nil,action:nil)
+    private let times = SquareButton(checkboxWithTitle:"Timestamps",target:nil,action:nil)
+    private var wells = [NSColorWell]()
+    private let preview = ChatText()
+    init(_ desk:Desk) {
+        self.desk = desk
+        super.init("Prothid Appearance",width:480,height:494)
+        hidesOnDeactivate = false
+        let view = contentView!
+        func caption(_ name:String,_ x:Int,_ y:Int,_ width:Int) {
+            let field = NSTextField(labelWithString:name)
+            field.font = uiFont(12)
+            field.frame = NSRect(x:x-2,y:y,width:width+2,height:20)
+            view.addSubview(field)
+        }
+        func picker(_ control:NSPopUpButton,_ name:String,_ values:[String],_ x:Int,_ y:Int,_ width:Int) {
+            caption(name,x,y+28,width)
+            control.frame = NSRect(x:x,y:y,width:width,height:26)
+            control.bezelStyle = .regularSquare
+            control.addItems(withTitles:values)
+            control.setAccessibilityLabel(name)
+            control.target = self
+            control.action = #selector(apply(_:))
+            view.addSubview(control)
+        }
+        presets.showPalette = true
+        picker(presets,"Theme",themes,20,391,198)
+        picker(fonts,"Typeface",typefaces,20,328,198)
+        picker(sizes,"Size",textSizes.map { "\($0) pt" },235,328,99)
+        picker(spacing,"Line spacing",(0...6).map { "+\($0) px" },348,328,112)
+        for (i,button) in [smoothing,times].enumerated() {
+            button.checkbox = true
+            button.frame = NSRect(x:235,y:401-i*23,width:212,height:23)
+            button.target = self
+            button.action = #selector(apply(_:))
+            view.addSubview(button)
+        }
+        for (i,name) in ["Background","Messages","Events","Actions","My nick","Time","User list"].enumerated() {
+            let x = [20,144,256,358][i%4], y = 272-(i/4)*36
+            let well = Swatch(frame:NSRect(x:x,y:y,width:28,height:25))
+            well.isBordered = false
+            well.tag = i
+            well.target = self
+            well.action = #selector(apply(_:))
+            well.setAccessibilityLabel(name)
+            view.addSubview(well)
+            wells.append(well)
+            caption(name,x+38,y+1,82)
+        }
+        preview.isVerticallyResizable = false
+        preview.isHorizontallyResizable = false
+        preview.frame = NSRect(x:20,y:66,width:440,height:150)
+        preview.textContainerInset = NSSize(width:10,height:10)
+        preview.textContainer?.lineFragmentPadding = 0
+        preview.wantsLayer = true
+        preview.layer?.borderColor = divider.cgColor
+        preview.layer?.borderWidth = 1
+        preview.isEditable = false
+        preview.isSelectable = false
+        preview.textContainer?.widthTracksTextView = true
+        view.addSubview(preview)
+        for (name,x,action) in [("Reset Theme",20,#selector(resetTheme)),("Done",350,#selector(done))] {
+            let button = SquareButton(title:name,target:self,action:action)
+            button.frame = NSRect(x:x,y:20,width:110,height:30)
+            button.bezelStyle = .regularSquare
+            if name == "Done" { button.keyEquivalent = "\r" }
+            view.addSubview(button)
+        }
+        place(over:desk.window)
+    }
+    func sync() {
+        presets.selectItem(at:theme)
+        fonts.selectItem(at:family)
+        sizes.selectItem(at:textSizes.firstIndex(of:pointSize) ?? 2)
+        spacing.selectItem(at:lineGap)
+        smoothing.state = smoothText ? .on : .off
+        times.state = desk?.stamps == true ? .on : .off
+        for well in wells { well.color = colours[well.tag] }
+        preview.backgroundColor = paper
+        let sample = NSMutableAttributedString()
+        for (text,index) in [("* Joined #afterhours",3),("<pixel> hello!",1),("* nova waves",6),("<guest> hey!",1)] {
+            if sample.length > 0 { sample.append(NSAttributedString(string:"\n")) }
+            sample.append(messageRow(Line(time:"21:04:00",body:text,color:index,ownMessage:text.hasPrefix("<guest>")),stamps:times.state == .on))
+        }
+        preview.textStorage?.setAttributedString(sample)
+        preview.needsDisplay = true
+    }
+    @objc private func apply(_ sender:NSControl) {
+        if let well = sender as? NSColorWell, let c = well.color.usingColorSpace(.sRGB) {
+            var values = palette(theme)
+            values[well.tag] = [c.redComponent,c.greenComponent,c.blueComponent].reduce(0) { ($0 << 8) | Int(($1*255).rounded()) }
+            preferences.set(values,forKey:"colours.\(theme)")
+        }
+        family = fonts.indexOfSelectedItem
+        pointSize = textSizes[sizes.indexOfSelectedItem]
+        lineGap = spacing.indexOfSelectedItem
+        smoothText = smoothing.state == .on
+        desk?.stamps = times.state == .on
+        desk?.restyle(presets.indexOfSelectedItem)
+    }
+    @objc private func resetTheme() {
+        preferences.removeObject(forKey:"colours.\(theme)")
+        preferences.removeObject(forKey:"typography.\(theme)")
+        family = theme == night ? typefaces.count-1 : 0; pointSize = defaultChatSize; lineGap = 2; smoothText = theme == night
+        desk?.restyle(theme)
+    }
+    @objc private func done() { close() }
+    override func close() {
+        parent?.removeChildWindow(self)
+        wells.forEach { $0.deactivate() }
+        super.close()
+        desk?.focus()
+    }
+}
