@@ -1,4 +1,5 @@
 import AppKit
+import Sparkle
 
 extension Desk {
     var favoritesKey:String { "favorites." + client.host.lowercased() }
@@ -111,6 +112,8 @@ extension Desk {
         case "Underline": insert("␟")
         case "Colour": paletteMenu()
         case "Reset Formatting": insert("␏")
+        case "Check for Updates…": delegate.checkForUpdates()
+        case "Disable Automatic Updates", "Enable Automatic Updates": delegate.toggleUpdates()
         case "IRC Commands": client.input("/help")
         default: break
         }
@@ -125,14 +128,14 @@ extension Desk {
                 if sel == nil { item.target = self }
             }
         }
-        add("Prothid",[("About Prothid","",#selector(NSApplication.orderFrontStandardAboutPanel(_:))),("Hide Prothid","h",#selector(NSApplication.hide(_:))),("Quit Prothid","q",#selector(NSApplication.terminate(_:)))])
+        add("Prothid",[("About Prothid","",#selector(NSApplication.orderFrontStandardAboutPanel(_:))),("Check for Updates…","",nil),("Hide Prothid","h",#selector(NSApplication.hide(_:))),("Quit Prothid","q",#selector(NSApplication.terminate(_:)))])
         add("File",[("Connect…","k",nil),("Disconnect","",nil),("Join Channel…","j",nil),("New Query…","n",nil),("Change Nickname…","",nil),("Close Conversation","w",nil)])
         add("Edit",[("Undo","z",Selector(("undo:"))),("Redo","Z",Selector(("redo:"))),("Cut","x",#selector(NSText.cut(_:))),("Copy","c",#selector(NSText.copy(_:))),("Paste","v",#selector(NSText.paste(_:))),("Select All","a",#selector(NSText.selectAll(_:))),("Clear","l",nil)])
         add("Tools",[("Appearance…","",nil),("Bold","b",nil),("Underline","u",nil),("Colour","K",nil),("Reset Formatting","r",nil)])
         add("View",[("Appearance…","t",nil),("Timestamps","",nil),("Server Tree","T",nil)])
         add("Commands",[("Channel List","L",nil),("Join Channel…","",nil),("New Query…","",nil),("Change Nickname…","",nil),("Send Message","",nil),("IRC Commands","",nil)])
         add("Window",[("Maximize or Restore","",nil),("Windows","0",nil),("Previous","[",nil),("Next","]",nil)])
-        add("Help",[("IRC Commands","/",nil)])
+        add("Help",[("Check for Updates…","",nil),(delegate.updateToggleTitle,"",nil),("IRC Commands","/",nil)])
         return main
     }
 }
@@ -157,7 +160,30 @@ final class MainWindow:NSWindow {
     override var canBecomeMain:Bool { true }
 }
 
-final class App: NSObject,NSApplicationDelegate,NSWindowDelegate {
+final class App: NSObject,NSApplicationDelegate,NSWindowDelegate,SPUUpdaterDelegate {
+    private lazy var updates = SPUStandardUpdaterController(startingUpdater:false,updaterDelegate:self,userDriverDelegate:nil)
+    var updateToggleTitle:String {
+        updates.updater.automaticallyChecksForUpdates ? "Disable Automatic Updates" : "Enable Automatic Updates"
+    }
+    func toggleUpdates() {
+        let item = NSApp.mainMenu?.item(withTitle:"Help")?.submenu?.item(withTitle:updateToggleTitle)
+        let updater = updates.updater
+        let enabled = !updater.automaticallyChecksForUpdates
+        updater.automaticallyChecksForUpdates = enabled
+        updater.automaticallyDownloadsUpdates = enabled
+        item?.title = updateToggleTitle
+    }
+    func checkForUpdates() {
+        if updates.updater.canCheckForUpdates { updates.checkForUpdates(nil) }
+    }
+    func updater(_ updater:SPUUpdater,willInstallUpdateOnQuit item:SUAppcastItem,immediateInstallationBlock: @escaping () -> Void) -> Bool {
+        if let desk = window.contentView as? Desk {
+            desk.readyVersion = item.displayVersionString
+            desk.updateLayout()
+        }
+        return false
+    }
+
     private lazy var editor:ChatText = {
         let e = ChatText()
         e.isFieldEditor = true
@@ -191,6 +217,10 @@ final class App: NSObject,NSApplicationDelegate,NSWindowDelegate {
         window.acceptsMouseMovedEvents = true
         window.setFrameOrigin(NSPoint(x:floor(area.midX-frame.width/2),y:floor(area.midY-frame.height/2)))
         window.makeKeyAndOrderFront(nil)
+        updates.startUpdater()
+        if updates.updater.automaticallyChecksForUpdates {
+            updates.updater.checkForUpdatesInBackground()
+        }
         NSApp.mainMenu = desk.menu()
         NSApp.activate(ignoringOtherApps:true)
         desk.focus()

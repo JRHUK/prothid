@@ -6,10 +6,18 @@
 <key>CFBundleIdentifier</key><string>app.prothid.irc</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>Prothid.icns</string>
-<key>CFBundleShortVersionString</key><string>0.9.14</string>
-<key>CFBundleVersion</key><string>27</string>
+<key>CFBundleShortVersionString</key><string>0.10.0</string>
+<key>CFBundleVersion</key><string>28</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSLocalNetworkUsageDescription</key><string>Prothid connects to local IRC servers when you choose a local server address.</string>
+<key>SUFeedURL</key><string>https://github.com/JRHUK/prothid/releases/latest/download/appcast.xml</string>
+<key>SUPublicEDKey</key><string>b6Be2d4Mb6v7CeVNMtRK23ieqM++TpH/2zfRfx31Hlo=</string>
+<key>SURequireSignedFeed</key><true/>
+<key>SURequireFeedBundleIdentifier</key><true/>
+<key>SUVerifyUpdateBeforeExtraction</key><true/>
+<key>SUEnableAutomaticChecks</key><true/>
+<key>SUAutomaticallyUpdate</key><true/>
+<key>SUScheduledCheckInterval</key><integer>3600</integer>
 </dict></plist>

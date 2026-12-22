@@ -16,7 +16,7 @@ final class Key:NSButton {
             return
         }
         if icon == "logo" { lightning(6,6); return }
-        let color = kind == "quiet" ? secondary : accent
+        let color = icon == "arrow.down.circle.fill" ? positive : kind == "quiet" ? secondary : accent
         let size:CGFloat = icon == "person.2" ? 12 : 14
         let config = NSImage.SymbolConfiguration(pointSize:size,weight:.medium).applying(.init(paletteColors:[color]))
         if let image = NSImage(systemSymbolName:icon,accessibilityDescription:nil)?.withSymbolConfiguration(config) {
@@ -193,6 +193,7 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
     var names = [String]()
     var stamps = preferences.bool(forKey:"inlineTimestamps")
     var keys = [Key]()
+    var readyVersion:String?
 
     var history = [String](), cursor = 0, draft = ""
     var drawn: Room?, count = 0, generation = -1
@@ -606,7 +607,12 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
             tool("menu",title,x,toolbarY) { $0.showMenu(title,x,$0.menuBottom) }
             menuX = keys[index-1].frame.maxX
         }
-        if w-menuX > 192 {
+        if let readyVersion {
+            let column = w-menuX > 225 ? 5 : 3
+            let x = treeVisible && toolbarX(column)-17 < menuX ? l-24 : toolbarX(column)
+            tool("arrow.down.circle.fill","Install Prothid \(readyVersion)…",x,toolbarY) { _ in delegate.checkForUpdates() }
+        }
+        if w-menuX > (readyVersion == nil ? 192 : 225) {
             tool("magnifyingglass",browsing ? "Filter channels" : "Search messages",toolbarX(4),toolbarY) { d in
                 if d.browsing {
                     d.focus()
