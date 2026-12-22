@@ -7,13 +7,12 @@ final class Dropdown:NSView {
     private var selecting = false
     private var openedByHover = false
     private var limit = 1
-    private func height(_ item:NSMenuItem) -> CGFloat { item.isSeparatorItem ? 1 : 25 }
+    private let rowHeight:CGFloat = 24
+    private let edge:CGFloat = 4
+    private let padding:CGFloat = 8
     private var visibleRows:[(Int,NSRect)] {
-        var y:CGFloat = 3
-        return (start..<min(entries.count,start+limit)).map { i in
-            let h = height(entries[i])
-            defer { y += h }
-            return (i,NSRect(x:1,y:y,width:bounds.width-2,height:h))
+        (start..<min(entries.count,start+limit)).map { i in
+            (i,NSRect(x:edge,y:edge+CGFloat(i-start)*rowHeight,width:bounds.width-2*edge,height:rowHeight))
         }
     }
     private weak var source:Key?
@@ -22,16 +21,20 @@ final class Dropdown:NSView {
 
     func present(_ menu:NSMenu, on desk:NSView, x:CGFloat, y:CGFloat, width fixed:CGFloat? = nil) {
         dismiss()
-        entries = menu.items
+        entries = menu.items.filter { !$0.isSeparatorItem }
         selected = -1
         start = 0
         selecting = false
-        let width = fixed ?? min(350,max(210,CGFloat(entries.map { ($0.title as NSString).size(withAttributes:[.font:uiFont()]).width }.max() ?? 0)+70))
-        let fullHeight = entries.reduce(CGFloat(6)) { $0 + height($1) }
+        let widest = entries.map { item in
+            (item.title as NSString).size(withAttributes:[.font:menuFont]).width
+                + (item.image == nil ? 0 : 23) + (item.keyEquivalent.isEmpty ? 0 : 44)
+        }.max() ?? 0
+        let width = fixed ?? min(350,max(194,widest+2*(edge+padding)))
+        let fullHeight = 2*edge+CGFloat(entries.count)*rowHeight
         let top = desk.isFlipped ? y : max(2,min(y,desk.bounds.height-fullHeight-2))
         let available = desk.bounds.height-top-2
-        limit = fullHeight <= available ? entries.count : max(1,Int((available-6)/25))
-        let menuHeight = min(fullHeight,CGFloat(limit*25+6))
+        limit = fullHeight <= available ? entries.count : max(1,Int((available-2*edge)/rowHeight))
+        let menuHeight = min(fullHeight,CGFloat(limit)*rowHeight+2*edge)
         frame = NSRect(x:min(x,desk.bounds.width-width-2),y:desk.isFlipped ? top : desk.bounds.height-top-menuHeight,width:ceil(width),height:menuHeight)
         source = (desk as? Desk)?.keys.first { $0.kind == "menu" && $0.frame.minX == x && y == $0.frame.maxY }
         source?.highlight(true)
@@ -52,14 +55,14 @@ final class Dropdown:NSView {
     private func choose() {
         guard entries.indices.contains(selected) else { return }
         let item = entries[selected]
-        guard item.isEnabled, !item.isSeparatorItem, let action = item.action else { return }
+        guard item.isEnabled, let action = item.action else { return }
         dismiss()
         NSApp.sendAction(action,to:item.target,from:item)
     }
     private func move(_ direction:Int) {
         for _ in entries.indices {
             selected = (max(selected,direction > 0 ? -1 : 0)+direction+entries.count)%entries.count
-            if !entries[selected].isSeparatorItem && entries[selected].isEnabled { break }
+            if entries[selected].isEnabled { break }
         }
         start = max(0,min(selected,max(start,selected-limit+1)))
         needsDisplay = true
@@ -126,25 +129,52 @@ final class Dropdown:NSView {
         if event.type == .leftMouseUp { choose() }
         return true
     }
+    private func drawLabel(_ title:String,in frame:NSRect,font:NSFont,color:NSColor,trailing:Bool = false) {
+        guard let context = NSGraphicsContext.current?.cgContext, frame.width > 0 else { return }
+        let attributes:[NSAttributedString.Key:Any] = [.font:font,.foregroundColor:color]
+        var line = CTLineCreateWithAttributedString(NSAttributedString(string:title,attributes:attributes))
+        if CTLineGetTypographicBounds(line,nil,nil,nil) > frame.width {
+            let dots = CTLineCreateWithAttributedString(NSAttributedString(string:"…",attributes:attributes))
+            guard let clipped = CTLineCreateTruncatedLine(line,frame.width,.end,dots) else { return }
+            line = clipped
+        }
+        let ink = CTLineGetImageBounds(line,nil)
+        guard !ink.isEmpty else { return }
+        let x = trailing ? frame.maxX-ink.maxX : frame.minX-ink.minX
+        context.saveGState()
+        let scale = window?.backingScaleFactor ?? 1
+        context.translateBy(x:ceil(x*scale)/scale,y:((frame.midY+font.capHeight/2)*scale).rounded()/scale)
+        context.scaleBy(x:1,y:-1)
+        context.textMatrix = .identity
+        context.textPosition = .zero
+        CTLineDraw(line,context)
+        context.restoreGState()
+    }
+
     override func draw(_ rect:NSRect) {
         fill(bounds,rgb(0x42454b))
         fill(bounds.insetBy(dx:1,dy:1),canvas)
         for (i,row) in visibleRows {
             let item = entries[i]
-            if item.isSeparatorItem {
-                fill(row,divider)
-                continue
-            }
             let active = i == selected && item.isEnabled
-            if active { fill(row,rgb(0x34363b)) }
+            if active {
+                rgb(0x3b3b40).setFill()
+                NSBezierPath(roundedRect:row,xRadius:4,yRadius:4).fill()
+            }
             let colour = !item.isEnabled ? shade : active ? accent : primary
-            item.image?.draw(in:NSRect(x:8,y:row.minY+4,width:16,height:16))
-            let x:CGFloat = item.image == nil ? 12 : 32
-            label(item.title,NSRect(x:x,y:row.minY,width:row.width-x-(item.keyEquivalent.isEmpty ? 4 : 40),height:25),colour)
+            var content = row.insetBy(dx:padding,dy:0)
+            if let image = item.image {
+                image.draw(in:NSRect(x:content.minX,y:row.midY-8,width:16,height:16))
+                content.origin.x += 23
+                content.size.width -= 23
+            }
+            var title = content
+            if !item.keyEquivalent.isEmpty { title.size.width -= 40 }
+            drawLabel(item.title,in:title,font:menuFont,color:colour)
             if !item.keyEquivalent.isEmpty {
                 let key = item.keyEquivalent
                 let hint = (key.lowercased() == key ? "⌘" : "⇧⌘") + key.uppercased()
-                label(hint,NSRect(x:row.maxX-39,y:row.minY,width:36,height:25),active ? white : shade,uiFont(12),center:true)
+                drawLabel(hint,in:content,font:.systemFont(ofSize:12),color:active ? white : secondary,trailing:true)
             }
         }
     }

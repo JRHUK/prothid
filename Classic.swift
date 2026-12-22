@@ -16,15 +16,6 @@ func colourChip(_ i:Int) -> NSImage {
 let face = rgb(0xefefef), white = NSColor.white, black = NSColor.black
 let shade = rgb(0x808080), dark = rgb(0x404040)
 let themes = ["Classic","Midnight","Terminal","Ocean","Paper","Amethyst","Amber CRT","Ice Blue","Cherry Blossom","Graphite","Lagoon","Synthwave","Sage","DOS Blue","Monokai Night"]
-private let faces = [
-    ("Fixedsys Excelsior","Fixedsys"), ("Menlo","Menlo"), ("Monaco","Monaco"),
-    ("Courier","Courier"), ("Prothid Fixed","ProthidFixed"), ("Andale Mono","AndaleMono"),
-    ("Courier New","CourierNewPSMT"), ("PT Mono","PTMono-Regular"), ("Menlo Bold","Menlo-Bold"),
-    ("Courier Bold","Courier-Bold"), ("PT Mono Bold","PTMono-Bold"), ("Lucida Grande","LucidaGrande"),
-    ("Tahoma","Tahoma"), ("Verdana","Verdana"), ("System Mono","System Mono")
-]
-let typefaces = faces.map { $0.0 }
-let textSizes = [12,14,16,18,20,21,22,24,26,28,32,48]
 private let presets = [
     [0xffffff,0x000000,0x009300,0x9c009c,0x000000,0x7f7f7f,0x000000],
     [0x101633,0xe0e6ff,0x4ae698,0xff8eff,0x71bdff,0x91a0b3,0xc8daff],
@@ -46,24 +37,6 @@ let preferences = UserDefaults.standard
 let night = themes.count-1
 private let savedTheme = preferences.object(forKey:"workspaceTheme") as? Int ?? night
 var theme = themes.indices.contains(savedTheme) ? savedTheme : night
-var family = 0
-var defaultChatSize:Int { theme == night ? 14 : 18 }
-var pointSize = 14
-var smoothText = false
-var lineGap = 2
-func loadTypography() {
-    let key = "typography.\(theme)"
-    let values = preferences.dictionary(forKey:key) as? [String:Int] ?? [:]
-    let legacy = theme != night && theme != 0 && preferences.integer(forKey:"theme") == theme
-    let oldFont = preferences.integer(forKey:"typeface")
-    let font = values["font"] ?? (legacy ? (oldFont == 0 ? 4 : oldFont) : theme == night ? faces.count-1 : 0)
-    let size = values["size"] ?? (legacy ? preferences.integer(forKey:"pointSize") : defaultChatSize)
-    family = typefaces.indices.contains(font) ? font : 0
-    pointSize = textSizes.contains(size) ? size : defaultChatSize
-    lineGap = min(6,max(0,values["gap"] ?? (legacy ? preferences.integer(forKey:"lineGap") : 2)))
-    smoothText = (values["smooth"] ?? (legacy ? preferences.integer(forKey:"smoothText") : theme == night ? 1 : 0)) == 1
-    updateFont()
-}
 func palette(_ index:Int) -> [Int] {
     let saved = preferences.array(forKey:"colours.\(index)") as? [Int]
     guard let saved, saved.count == presets[index].count else { return presets[index] }
@@ -72,29 +45,8 @@ func palette(_ index:Int) -> [Int] {
 var colours = palette(theme).map(rgb)
 var paper:NSColor { colours[0] }
 var ink:NSColor { colours[1] }
-private func bundledFont(_ name:String) -> CGFont? {
-    guard let url = Bundle.main.url(forResource:name,withExtension:"ttf"),
-          let provider = CGDataProvider(url:url as CFURL) else { return nil }
-    return CGFont(provider)
-}
-private let fixedsys = bundledFont("Fixedsys")
-private let heavy = bundledFont("ProthidFixed")
-private func createFont() -> NSFont {
-    let size = CGFloat(pointSize)
-    if family == faces.count-1 { return .monospacedSystemFont(ofSize:size,weight:.medium) }
-    if family == 4, let heavy { return CTFontCreateWithGraphicsFont(heavy,size,nil,nil) }
-    if family == 0, let fixedsys { return CTFontCreateWithGraphicsFont(fixedsys,size,nil,nil) }
-    return NSFont(name:faces[family].1,size:size) ?? .monospacedSystemFont(ofSize:size,weight:.regular)
-}
-private var currentFont = createFont()
-var chatHeight:CGFloat {
-    let natural = ceil(currentFont.ascender-currentFont.descender+currentFont.leading)
-    return (family == faces.count-1 ? max(natural,ceil(currentFont.pointSize*1.5)-2) : natural) + CGFloat(lineGap)
-}
-func updateFont() {
-    currentFont = createFont()
-    chatStyle = makeParagraph()
-}
+private let currentFont = NSFont.monospacedSystemFont(ofSize:14,weight:.medium)
+let chatHeight:CGFloat = max(19,ceil(currentFont.ascender-currentFont.descender+currentFont.leading)) + 2
 private var darkPaper:Bool {
     paper.redComponent*0.213 + paper.greenComponent*0.715 + paper.blueComponent*0.072 < 0.45
 }
@@ -115,16 +67,6 @@ func uiFont(_ s: CGFloat = 13, _ bold: Bool = false) -> NSFont {
     .monospacedSystemFont(ofSize:s,weight:bold ? .semibold : .regular)
 }
 func mono() -> NSFont { currentFont }
-
-func pixelText(_ draw: () -> Void) {
-    guard !smoothText, let context = NSGraphicsContext.current?.cgContext else { draw(); return }
-    context.saveGState()
-    context.setShouldAntialias(false)
-    context.setShouldSmoothFonts(false)
-    context.setShouldSubpixelPositionFonts(false)
-    draw()
-    context.restoreGState()
-}
 
 private let badgeColor = NSAttributedString.Key("ProthidTopicBackground")
 
@@ -168,21 +110,19 @@ final class ChatText: NSTextView {
                 }
             }
         }
-        pixelText { super.draw(rect) }
+        super.draw(rect)
     }
 }
 
 final class ChatField: NSTextField {
     var isTopic = false
     override func draw(_ rect:NSRect) {
-        pixelText {
-            if isTopic { drawTopicLine(attributedStringValue,in:bounds.insetBy(dx:2,dy:0),font:mono(),truncate:false) }
-            else { super.draw(rect) }
-        }
+        if isTopic { drawTopicLine(attributedStringValue,in:bounds.insetBy(dx:2,dy:0),font:mono(),truncate:false) }
+        else { super.draw(rect) }
     }
 }
 
-private var chatStyle = makeParagraph()
+private let chatStyle = makeParagraph()
 private func makeParagraph() -> NSParagraphStyle {
     let style = NSMutableParagraphStyle()
     style.minimumLineHeight = chatHeight
@@ -253,7 +193,41 @@ func label(_ s: String, _ rect: NSRect, _ color: NSColor = primary, _ f: NSFont 
 }
 
 func drawTopic(_ topic:String,in rect:NSRect) {
-    drawTopicLine(format(Line(time:"",body:topic,color:14),stamps:false),in:rect,font:interfaceFont,truncate:true)
+    let value = format(Line(time:"",body:topic,color:14),stamps:false)
+    guard value.length > 0, rect.width > 0 else { return }
+    var span = NSRange()
+    var remaining = value
+    var start = rect.minX + 11
+    if let color = value.attribute(badgeColor,at:0,effectiveRange:&span) as? NSColor,
+       let context = NSGraphicsContext.current?.cgContext {
+        let badge = CTLineCreateWithAttributedString(value.attributedSubstring(from:span))
+        let ink = CTLineGetImageBounds(badge,nil)
+        let scale = max(1,abs(context.ctm.a))
+        func snap(_ x:CGFloat) -> CGFloat { (x*scale).rounded()/scale }
+        let padding:CGFloat = 5
+        let gap = snap((rect.height-ink.height)/2-padding)
+        let width = snap(ink.width)+2*padding
+        if !ink.isEmpty, gap > 0, width+2*gap <= rect.width {
+            // Use the vertical clearance on both sides, independent of IRC spacer characters.
+            let frame = NSRect(x:rect.minX+gap,y:rect.minY+gap,width:width,height:rect.height-2*gap)
+            fill(frame,color)
+            context.saveGState()
+            context.translateBy(x:snap(frame.minX+padding-ink.minX),y:snap(frame.midY+ink.midY))
+            context.scaleBy(x:1,y:-1)
+            context.textMatrix = .identity
+            context.textPosition = .zero
+            CTLineDraw(badge,context)
+            context.restoreGState()
+            let tail = NSRange(location:span.length,length:value.length-span.length)
+            let first = (value.string as NSString).rangeOfCharacter(from:.whitespaces.inverted,options:[],range:tail).location
+            guard first != NSNotFound else { return }
+            remaining = value.attributedSubstring(from:NSRange(location:first,length:value.length-first))
+            let firstGlyph = CTLineGetImageBounds(CTLineCreateWithAttributedString(remaining),nil)
+            start = snap(frame.maxX+gap-firstGlyph.minX)
+        }
+    }
+    let area = NSRect(x:start,y:rect.minY,width:rect.maxX-start,height:rect.height)
+    drawTopicLine(remaining,in:area,font:interfaceFont,truncate:true)
 }
 
 private func drawTopicLine(_ value:NSAttributedString,in rect:NSRect,font:NSFont,truncate:Bool) {
@@ -287,37 +261,11 @@ private func drawTopicLine(_ value:NSAttributedString,in rect:NSRect,font:NSFont
     CTLineDraw(line,context)
 }
 
-func windowMark(_ symbol:String,_ rect:NSRect,_ color:NSColor) {
-    let x = rect.midX, y = rect.midY
-    let path = NSBezierPath()
-    path.lineWidth = 1.5
-    switch symbol {
-    case "−":
-        path.move(to:NSPoint(x:x-5,y:y))
-        path.line(to:NSPoint(x:x+5,y:y))
-    case "□":
-        path.appendRect(NSRect(x:x-4.5,y:y-4.5,width:9,height:9))
-    case "❐":
-        path.appendRect(NSRect(x:x-5,y:y-2,width:7,height:7))
-        path.move(to:NSPoint(x:x-2,y:y-3))
-        path.line(to:NSPoint(x:x-2,y:y-5))
-        path.line(to:NSPoint(x:x+5,y:y-5))
-        path.line(to:NSPoint(x:x+5,y:y+2))
-        path.line(to:NSPoint(x:x+3,y:y+2))
-    default:
-        for d:CGFloat in [-4.5,4.5] {
-            path.move(to:NSPoint(x:x-4.5,y:y+d))
-            path.line(to:NSPoint(x:x+4.5,y:y-d))
-        }
-    }
-    color.setStroke()
-    path.stroke()
-}
-
-let canvas = rgb(0x212022), selectionFill = rgb(0x2c2a2e), divider = rgb(0x38353b)
-let primary = rgb(0xfcfcfa), secondary = rgb(0x939293), accent = rgb(0xa99dec)
+let shell = rgb(0x18181b), canvas = rgb(0x212124), selectionFill = rgb(0x303033), divider = rgb(0x333336)
+let primary = rgb(0xececec), secondary = rgb(0xa1a1aa), accent = rgb(0xf5f5f5)
+let menuFont = NSFont.systemFont(ofSize:13,weight:.medium)
 let positive = rgb(0xb3db82), warning = rgb(0xf9d978), danger = rgb(0xed6c89)
-let interfaceFont = NSFont.monospacedSystemFont(ofSize:14,weight:.medium)
+let interfaceFont = currentFont
 private let nickPalette = [0xff6188,0xfc9867,0xffd866,0xa9dc76,0x78dce8,0xab9df2,0xed6c89,0xd4996e,0xf9d978,0xb3db82,0x91dae6,0xa99dec,0xff7494,0xffaf75,0xc4e29a,0xa0f1ff,0xb6aaff,0x7ba4ff,0x6799f3].map(rgb)
 func nickInk(_ name:String) -> NSColor {
     if paper.brightnessComponent > 0.65 { return colours[6] }

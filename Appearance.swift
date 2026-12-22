@@ -33,20 +33,25 @@ private final class Choice:NSPopUpButton {
         fill(bounds.insetBy(dx:1,dy:1),selectionFill)
         label(titleOfSelectedItem ?? "",NSRect(x:7,y:0,width:bounds.width-29,height:bounds.height))
         let arrow = NSRect(x:bounds.width-22,y:1,width:21,height:bounds.height-2)
-        fill(arrow,isHighlighted ? accent : divider)
+        fill(arrow,isHighlighted ? shade : divider)
         label("▾",arrow,white,uiFont(15),center:true)
     }
 }
 
 final class SquareButton:NSButton {
+    func fit(atRight edge:CGFloat, bottom:CGFloat = 20) {
+        let width = ceil((title as NSString).size(withAttributes:[.font:uiFont(13,primary)]).width)+28
+        frame = NSRect(x:edge-width,y:bottom,width:width,height:30)
+    }
     var checkbox = false
     var primary = false
     override func draw(_ rect:NSRect) {
         if title == "×" {
             fill(bounds,isHighlighted ? selectionFill : divider)
-            windowMark(title,bounds,white)
+            let image = NSImage(systemSymbolName:"xmark",accessibilityDescription:nil)?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize:11,weight:.semibold).applying(.init(paletteColors:[white])))
+            image?.draw(in:NSRect(x:11,y:11,width:12,height:12))
         } else if primary {
-            fill(bounds,isHighlighted ? rgb(0x9285d5) : accent)
+            fill(bounds,isHighlighted ? rgb(0xc5c5ca) : accent)
             label(title,bounds,canvas,uiFont(13,true),center:true)
         } else if !checkbox {
             fill(bounds,shade)
@@ -102,7 +107,16 @@ private final class PanelSurface:NSView {
         fill(bounds.insetBy(dx:1,dy:1),canvas)
         let bar = NSRect(x:0,y:bounds.height-34,width:bounds.width,height:34)
         fill(bar,divider)
-        label(window?.title ?? "",bar.insetBy(dx:13,dy:0),white,uiFont(14,true))
+        let title = NSAttributedString(string:window?.title ?? "",attributes:[.font:uiFont(14,true),.foregroundColor:white])
+        let line = CTLineCreateWithAttributedString(title)
+        let ink = CTLineGetImageBounds(line,nil)
+        if let context = NSGraphicsContext.current?.cgContext {
+            context.saveGState()
+            context.textMatrix = .identity
+            context.textPosition = CGPoint(x:20,y:bar.midY-ink.midY)
+            CTLineDraw(line,context)
+            context.restoreGState()
+        }
     }
     override func mouseDown(with event:NSEvent) {
         if convert(event.locationInWindow,from:nil).y >= bounds.height-34 { window?.performDrag(with:event) }
@@ -148,7 +162,7 @@ final class PromptPanel:SquarePanel {
     private let primary:SquareButton
     init(_ heading:String, action:String, rows:[(String,String)], connection:Bool = false) {
         primary = SquareButton(title:action,target:nil,action:nil)
-        let h = 145+rows.count*38+(connection ? 40 : 0)
+        let h = 114+rows.count*38+(connection ? 71 : 0)
         super.init(heading,width:440,height:CGFloat(h))
         let view = contentView!
         for (i,row) in rows.enumerated() {
@@ -186,6 +200,7 @@ final class PromptPanel:SquarePanel {
             feedback.stringValue = "Connecting ends this session\nand clears its scrollback."
         }
         feedback.frame = NSRect(x:118,y:58,width:304,height:34)
+        feedback.isHidden = !connection
         feedback.font = uiFont(12)
         feedback.textColor = secondary
         feedback.maximumNumberOfLines = 2
@@ -197,10 +212,10 @@ final class PromptPanel:SquarePanel {
         primary.primary = true
         primary.keyEquivalent = "\r"
         cancel.keyEquivalent = "\u{1b}"
-        for (i,button) in [cancel,primary].enumerated() {
-            button.frame = NSRect(x:208+i*110,y:20,width:102,height:30)
-            view.addSubview(button)
-        }
+        primary.fit(atRight:420)
+        cancel.fit(atRight:primary.frame.minX-8)
+        view.addSubview(cancel)
+        view.addSubview(primary)
         initialFirstResponder = fields.first
     }
     private var values:[String] { fields.map { $0.stringValue.trimmingCharacters(in:.whitespacesAndNewlines) } }
@@ -213,6 +228,14 @@ final class PromptPanel:SquarePanel {
     override func cancelOperation(_ sender:Any?) { NSApp.stopModal(withCode:.cancel) }
     @objc private func accept() {
         if let message = validate(values) {
+            if feedback.isHidden, let view = contentView {
+                let original = view.subviews.map { ($0,$0.frame.origin) }
+                setFrame(frame.insetBy(dx:0,dy:-16),display:false)
+                for (control,point) in original where point.y >= 70 && control !== feedback {
+                    control.setFrameOrigin(NSPoint(x:point.x,y:point.y+32))
+                }
+                feedback.isHidden = false
+            }
             feedback.textColor = danger
             feedback.stringValue = message
         } else { NSApp.stopModal(withCode:.OK) }
@@ -221,14 +244,13 @@ final class PromptPanel:SquarePanel {
 
 final class AppearancePanel: SquarePanel {
     private weak var desk:Desk?
-    private let presets = Choice(), fonts = Choice(), sizes = Choice(), spacing = Choice()
-    private let smoothing = SquareButton(checkboxWithTitle:"Smooth text",target:nil,action:nil)
+    private let presets = Choice()
     private let times = SquareButton(checkboxWithTitle:"Timestamps",target:nil,action:nil)
     private var wells = [NSColorWell]()
     private let preview = ChatText()
     init(_ desk:Desk) {
         self.desk = desk
-        super.init("Prothid Appearance",width:480,height:494)
+        super.init("Prothid Appearance",width:480,height:410)
         hidesOnDeactivate = false
         let view = contentView!
         func caption(_ name:String,_ x:Int,_ y:Int,_ width:Int) {
@@ -248,19 +270,14 @@ final class AppearancePanel: SquarePanel {
             view.addSubview(control)
         }
         presets.showPalette = true
-        picker(presets,"Theme",themes,20,391,198)
-        picker(fonts,"Typeface",typefaces,20,328,198)
-        picker(sizes,"Size",textSizes.map { "\($0) pt" },235,328,99)
-        picker(spacing,"Line spacing",(0...6).map { "+\($0) px" },348,328,112)
-        for (i,button) in [smoothing,times].enumerated() {
-            button.checkbox = true
-            button.frame = NSRect(x:235,y:401-i*23,width:212,height:23)
-            button.target = self
-            button.action = #selector(apply(_:))
-            view.addSubview(button)
-        }
+        picker(presets,"Theme",themes,20,311,224)
+        times.checkbox = true
+        times.frame = NSRect(x:264,y:312,width:196,height:23)
+        times.target = self
+        times.action = #selector(apply(_:))
+        view.addSubview(times)
         for (i,name) in ["Background","Messages","Events","Actions","My nick","Time","User list"].enumerated() {
-            let x = [20,144,256,358][i%4], y = 272-(i/4)*36
+            let x = [20,144,256,358][i%4], y = 266-(i/4)*36
             let well = Swatch(frame:NSRect(x:x,y:y,width:28,height:25))
             well.isBordered = false
             well.tag = i
@@ -273,7 +290,7 @@ final class AppearancePanel: SquarePanel {
         }
         preview.isVerticallyResizable = false
         preview.isHorizontallyResizable = false
-        preview.frame = NSRect(x:20,y:66,width:440,height:150)
+        preview.frame = NSRect(x:20,y:70,width:440,height:140)
         preview.textContainerInset = NSSize(width:10,height:10)
         preview.textContainer?.lineFragmentPadding = 0
         preview.wantsLayer = true
@@ -283,9 +300,10 @@ final class AppearancePanel: SquarePanel {
         preview.isSelectable = false
         preview.textContainer?.widthTracksTextView = true
         view.addSubview(preview)
-        for (name,x,action) in [("Reset Theme",20,#selector(resetTheme)),("Done",350,#selector(done))] {
+        for (name,action) in [("Reset Theme",#selector(resetTheme)),("Done",#selector(done))] {
             let button = SquareButton(title:name,target:self,action:action)
-            button.frame = NSRect(x:x,y:20,width:110,height:30)
+            button.fit(atRight:460)
+            if name == "Reset Theme" { button.setFrameOrigin(NSPoint(x:20,y:20)) }
             button.bezelStyle = .regularSquare
             if name == "Done" { button.keyEquivalent = "\r" }
             view.addSubview(button)
@@ -294,10 +312,6 @@ final class AppearancePanel: SquarePanel {
     }
     func sync() {
         presets.selectItem(at:theme)
-        fonts.selectItem(at:family)
-        sizes.selectItem(at:textSizes.firstIndex(of:pointSize) ?? 2)
-        spacing.selectItem(at:lineGap)
-        smoothing.state = smoothText ? .on : .off
         times.state = desk?.stamps == true ? .on : .off
         for well in wells { well.color = colours[well.tag] }
         preview.backgroundColor = paper
@@ -315,17 +329,11 @@ final class AppearancePanel: SquarePanel {
             values[well.tag] = [c.redComponent,c.greenComponent,c.blueComponent].reduce(0) { ($0 << 8) | Int(($1*255).rounded()) }
             preferences.set(values,forKey:"colours.\(theme)")
         }
-        family = fonts.indexOfSelectedItem
-        pointSize = textSizes[sizes.indexOfSelectedItem]
-        lineGap = spacing.indexOfSelectedItem
-        smoothText = smoothing.state == .on
         desk?.stamps = times.state == .on
         desk?.restyle(presets.indexOfSelectedItem)
     }
     @objc private func resetTheme() {
         preferences.removeObject(forKey:"colours.\(theme)")
-        preferences.removeObject(forKey:"typography.\(theme)")
-        family = theme == night ? typefaces.count-1 : 0; pointSize = defaultChatSize; lineGap = 2; smoothText = theme == night
         desk?.restyle(theme)
     }
     @objc private func done() { close() }

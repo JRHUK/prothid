@@ -12,7 +12,6 @@ extension Desk {
             item.target = self
             m.autoenablesItems = false
             item.isEnabled = client.current.channel
-            if !saved.isEmpty { m.addItem(.separator()) }
             for channel in saved {
                 let entry = m.addItem(withTitle:channel,action:#selector(favorite(_:)),keyEquivalent:"")
                 entry.target = self
@@ -97,7 +96,7 @@ extension Desk {
         case "Send Message": submit()
         case "Connect…": connect()
         case "Disconnect": client.disconnect()
-        case "Channels List": openList()
+        case "Channel List": openList()
         case "Join Channel…": prompt(true)
         case "New Query…": prompt(false)
         case "Change Nickname…": prompt(false,nick:true)
@@ -106,9 +105,6 @@ extension Desk {
         case "Previous": step(-1)
         case "Windows": windows()
         case "Appearance…": colors()
-        case "Larger Text": resizeText(1)
-        case "Smaller Text": resizeText(-1)
-        case "Default Size": resizeText(0)
         case "Timestamps": toggleTime()
         case "Clear": client.input("/clear")
         case "Bold": insert("␂")
@@ -125,17 +121,16 @@ extension Desk {
             let m = NSMenu(title:name)
             main.addItem(withTitle:name,action:nil,keyEquivalent:"").submenu = m
             for (title,key,sel) in entries {
-                if title.isEmpty { m.addItem(.separator()); continue }
                 let item = m.addItem(withTitle:title,action:sel ?? #selector(command(_:)),keyEquivalent:key)
                 if sel == nil { item.target = self }
             }
         }
         add("Prothid",[("About Prothid","",#selector(NSApplication.orderFrontStandardAboutPanel(_:))),("Hide Prothid","h",#selector(NSApplication.hide(_:))),("Quit Prothid","q",#selector(NSApplication.terminate(_:)))])
-        add("File",[("Connect…","k",nil),("Disconnect","",nil),("","",nil),("Join Channel…","j",nil),("New Query…","n",nil),("Change Nickname…","",nil),("Close Conversation","w",nil)])
-        add("Edit",[("Undo","z",Selector(("undo:"))),("Redo","Z",Selector(("redo:"))),("","",nil),("Cut","x",#selector(NSText.cut(_:))),("Copy","c",#selector(NSText.copy(_:))),("Paste","v",#selector(NSText.paste(_:))),("Select All","a",#selector(NSText.selectAll(_:))),("Clear","l",nil)])
-        add("Tools",[("Appearance…","",nil),("", "",nil),("Bold","b",nil),("Underline","u",nil),("Colour","K",nil),("Reset Formatting","r",nil)])
-        add("View",[("Appearance…","t",nil),("Larger Text","=",nil),("Smaller Text","-",nil),("Default Size","",nil),("Timestamps","",nil),("Server Tree","T",nil)])
-        add("Commands",[("Channels List","L",nil),("Join Channel…","",nil),("New Query…","",nil),("Change Nickname…","",nil),("Send Message","",nil),("IRC Commands","",nil)])
+        add("File",[("Connect…","k",nil),("Disconnect","",nil),("Join Channel…","j",nil),("New Query…","n",nil),("Change Nickname…","",nil),("Close Conversation","w",nil)])
+        add("Edit",[("Undo","z",Selector(("undo:"))),("Redo","Z",Selector(("redo:"))),("Cut","x",#selector(NSText.cut(_:))),("Copy","c",#selector(NSText.copy(_:))),("Paste","v",#selector(NSText.paste(_:))),("Select All","a",#selector(NSText.selectAll(_:))),("Clear","l",nil)])
+        add("Tools",[("Appearance…","",nil),("Bold","b",nil),("Underline","u",nil),("Colour","K",nil),("Reset Formatting","r",nil)])
+        add("View",[("Appearance…","t",nil),("Timestamps","",nil),("Server Tree","T",nil)])
+        add("Commands",[("Channel List","L",nil),("Join Channel…","",nil),("New Query…","",nil),("Change Nickname…","",nil),("Send Message","",nil),("IRC Commands","",nil)])
         add("Window",[("Maximize or Restore","",nil),("Windows","0",nil),("Previous","[",nil),("Next","]",nil)])
         add("Help",[("IRC Commands","/",nil)])
         return main
@@ -145,6 +140,8 @@ extension Desk {
 final class MainWindow:NSWindow {
     override func sendEvent(_ event:NSEvent) {
         if let desk = contentView as? Desk, desk.dropdown.handle(event,in:desk) { return }
+        // Handle clicks in the full-size content area before AppKit tracks title-bar drags.
+        if event.type == .leftMouseDown, let desk = contentView as? Desk, desk.handleToolbarPress(event) { return }
         if event.type == .keyDown, event.modifierFlags.intersection([.command,.option,.control,.shift]) == .control,
            event.charactersIgnoringModifiers == "k", let desk = contentView as? Desk {
             desk.paletteMenu()
@@ -180,8 +177,12 @@ final class App: NSObject,NSApplicationDelegate,NSWindowDelegate {
         window.title = "Prothid" + (version.map { " " + $0 } ?? "") + " — Internet Relay Chat"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.toolbarStyle = .unified
+        window.toolbar = NSToolbar(identifier:"Prothid")
+        window.toolbar?.displayMode = .iconOnly
+        window.titlebarSeparatorStyle = .none
         window.appearance = NSAppearance(named:.darkAqua)
-        window.backgroundColor = rgb(0x0c0c0c)
+        window.backgroundColor = shell
         window.animationBehavior = .none
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width:690,height:375)
@@ -193,6 +194,9 @@ final class App: NSObject,NSApplicationDelegate,NSWindowDelegate {
         NSApp.mainMenu = desk.menu()
         NSApp.activate(ignoringOtherApps:true)
         desk.focus()
+    }
+    func windowDidUpdate(_ notification:Notification) {
+        (window.contentView as? Desk)?.alignWindowButtons()
     }
     func windowWillClose(_ notification:Notification) { (window.contentView as? Desk)?.settings?.close() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }

@@ -44,7 +44,7 @@ struct ChannelEntry {
 }
 
 final class IRC {
-    private(set) var directory = Room("Channels List")
+    private(set) var directory = Room("Channel List")
     private(set) var channels = [ChannelEntry]()
     private var listTimeout:DispatchWorkItem?
     private(set) var listing = false
@@ -173,7 +173,7 @@ final class IRC {
               join.isEmpty || (Self.valid(join) && Room(join).channel) else { log("*** Invalid connection settings", 4); return }
         timeout?.cancel()
         socket?.cancel()
-        directory = Room("Channels List")
+        directory = Room("Channel List")
         listTimeout?.cancel()
         listTimeout = nil
         listing = false
