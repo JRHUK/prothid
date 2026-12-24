@@ -154,19 +154,19 @@ class SquarePanel:NSPanel {
     }
 }
 
-final class PromptPanel:SquarePanel {
+class PromptPanel:SquarePanel {
     private(set) var fields = [NSTextField]()
     let tls = SquareButton(checkboxWithTitle:"Use TLS encryption",target:nil,action:nil)
-    private let feedback = NSTextField(labelWithString:"")
+    fileprivate let feedback = NSTextField(labelWithString:"")
     private var validate:([String])->String? = { _ in nil }
     private let primary:SquareButton
     init(_ heading:String, action:String, rows:[(String,String)], connection:Bool = false) {
         primary = SquareButton(title:action,target:nil,action:nil)
-        let h = 114+rows.count*38+(connection ? 71 : 0)
+        let h = 114+rows.count*38+(connection ? 109 : 0)
         super.init(heading,width:440,height:CGFloat(h))
         let view = contentView!
         for (i,row) in rows.enumerated() {
-            let y = h-82-i*38
+            let y = h-82-i*38-(connection ? 38 : 0)
             let name = NSTextField(labelWithString:row.0)
             name.font = uiFont()
             name.frame = NSRect(x:18,y:y+3,width:100,height:20)
@@ -197,7 +197,7 @@ final class PromptPanel:SquarePanel {
             tls.state = .on
             tls.frame = NSRect(x:119,y:98,width:300,height:23)
             view.addSubview(tls)
-            feedback.stringValue = "Connecting ends this session\nand clears its scrollback."
+            feedback.stringValue = "Save adds this server to Quick Connect."
         }
         feedback.frame = NSRect(x:118,y:58,width:304,height:34)
         feedback.isHidden = !connection
@@ -206,7 +206,7 @@ final class PromptPanel:SquarePanel {
         feedback.maximumNumberOfLines = 2
         feedback.lineBreakMode = .byWordWrapping
         view.addSubview(feedback)
-        let cancel = SquareButton(title:"Cancel",target:self,action:#selector(cancelOperation(_:)))
+        let cancel = SquareButton(title:connection ? "Close" : "Cancel",target:self,action:#selector(cancelOperation(_:)))
         primary.target = self
         primary.action = #selector(accept)
         primary.primary = true
@@ -218,7 +218,7 @@ final class PromptPanel:SquarePanel {
         view.addSubview(primary)
         initialFirstResponder = fields.first
     }
-    private var values:[String] { fields.map { $0.stringValue.trimmingCharacters(in:.whitespacesAndNewlines) } }
+    fileprivate var values:[String] { fields.map { $0.stringValue.trimmingCharacters(in:.whitespacesAndNewlines) } }
     func run(over parent:NSWindow?,check:@escaping ([String])->String?) -> [String]? {
         validate = check
         place(over:parent)
@@ -239,6 +239,125 @@ final class PromptPanel:SquarePanel {
             feedback.textColor = danger
             feedback.stringValue = message
         } else { NSApp.stopModal(withCode:.OK) }
+    }
+}
+
+struct ServerProfile:Codable,Equatable {
+    let host:String
+    let port:UInt16
+    let nick:String
+    let channel:String
+    let tls:Bool
+    let name:String
+    var title:String {
+        let address = host.contains(":") ? "[\(host)]" : host
+        return (name.isEmpty ? "\(address):\(port)" : name) + " · " + nick + (channel.isEmpty ? "" : " · " + channel)
+    }
+    var fields:[String] { [host,String(port),nick,channel,name] }
+    static func error(_ v:[String]) -> String? {
+        guard v.count == 5, IRC.valid(v[0]), IRC.endpoint(v[0]) != nil else { return "Enter a server hostname or IP address." }
+        guard let port = UInt16(v[1]),port > 0 else { return "Enter a port between 1 and 65535." }
+        guard IRC.valid(v[2]) else { return "Enter a nickname without spaces." }
+        guard v[3].isEmpty || (IRC.valid(v[3]) && Room(v[3]).channel) else { return "Start the channel with # or leave it blank." }
+        guard v[4].count <= 48 && !v[4].contains(where:{ $0.isNewline }) else { return "Use a name up to 48 characters long." }
+        return nil
+    }
+    static var saved:[ServerProfile] {
+        guard let data = preferences.data(forKey:"quickConnectServers"),
+              let items = try? PropertyListDecoder().decode([ServerProfile].self,from:data) else { return [] }
+        return items.filter { error($0.fields) == nil }
+    }
+}
+
+final class ConnectionPanel:PromptPanel {
+    private let picker = Choice()
+    private let remove = SquareButton(title:"Remove",target:nil,action:nil)
+    private let save = SquareButton(title:"Save",target:nil,action:nil)
+    private var profiles = ServerProfile.saved
+    private let initial:ServerProfile
+    init(initial:ServerProfile) {
+        self.initial = initial
+        let rows = Array(zip(["Server","Port","Nickname","Channel","Label"],initial.fields))
+        super.init("Quick Connect",action:"Connect",rows:rows,connection:true)
+        let view = contentView!
+        fields[4].placeholderString = "Display name (optional)"
+        let caption = NSTextField(labelWithString:"Saved")
+        caption.font = uiFont()
+        caption.frame = NSRect(x:18,y:view.bounds.height-79,width:100,height:20)
+        view.addSubview(caption)
+        picker.frame = NSRect(x:120,y:view.bounds.height-82,width:300,height:28)
+        picker.bezelStyle = .regularSquare
+        picker.setAccessibilityLabel("Saved servers")
+        picker.target = self
+        picker.action = #selector(loadProfile)
+        view.addSubview(picker)
+        save.target = self
+        save.action = #selector(saveProfile)
+        remove.target = self
+        remove.action = #selector(removeProfile)
+        view.addSubview(save)
+        view.addSubview(remove)
+        reload(0)
+    }
+    private func reload(_ index:Int) {
+        picker.removeAllItems()
+        picker.addItem(withTitle:"New server")
+        for profile in profiles { picker.menu?.addItem(withTitle:profile.title,action:nil,keyEquivalent:"") }
+        picker.selectItem(at:index)
+        loadProfile()
+    }
+    @objc private func loadProfile() {
+        let index = picker.indexOfSelectedItem-1
+        let profile = profiles.indices.contains(index) ? profiles[index] : initial
+        for (field,value) in zip(fields,profile.fields) { field.stringValue = value }
+        tls.state = profile.tls ? .on : .off
+        save.title = index < 0 ? "Save" : "Update"
+        save.fit(atRight:0)
+        save.setFrameOrigin(NSPoint(x:20,y:20))
+        remove.fit(atRight:0)
+        remove.setFrameOrigin(NSPoint(x:save.frame.maxX+8,y:20))
+        remove.isHidden = index < 0
+        feedback.textColor = secondary
+        feedback.stringValue = index < 0 ? "Save adds this server to Quick Connect." : "Update saves changes on this Mac."
+    }
+    var profile:ServerProfile? {
+        let v = values
+        guard ServerProfile.error(v) == nil,let port = UInt16(v[1]) else { return nil }
+        return ServerProfile(host:v[0],port:port,nick:v[2],channel:v[3],tls:tls.state == .on,name:v[4])
+    }
+    private func commit(_ items:[ServerProfile],_ index:Int,_ message:String) {
+        guard let data = try? PropertyListEncoder().encode(items) else {
+            feedback.textColor = danger
+            feedback.stringValue = "Could not save these settings."
+            return
+        }
+        preferences.set(data,forKey:"quickConnectServers")
+        profiles = items
+        reload(index)
+        feedback.stringValue = message
+    }
+    @objc private func saveProfile() {
+        guard let profile else {
+            feedback.textColor = danger
+            feedback.stringValue = ServerProfile.error(values) ?? "Check the server settings."
+            return
+        }
+        let index = picker.indexOfSelectedItem-1
+        if profiles.enumerated().contains(where:{ $0.offset != index && $0.element.title.lowercased() == profile.title.lowercased() }) {
+            feedback.textColor = danger
+            feedback.stringValue = "Already saved. Choose a different name."
+            return
+        }
+        var items = profiles
+        if index < 0 { items.append(profile) } else { items[index] = profile }
+        commit(items,index < 0 ? items.count : index+1,"Saved to Quick Connect.")
+    }
+    @objc private func removeProfile() {
+        let index = picker.indexOfSelectedItem-1
+        guard profiles.indices.contains(index) else { return }
+        var items = profiles
+        items.remove(at:index)
+        commit(items,0,"Removed from Quick Connect.")
     }
 }
 
@@ -300,10 +419,11 @@ final class AppearancePanel: SquarePanel {
         preview.isSelectable = false
         preview.textContainer?.widthTracksTextView = true
         view.addSubview(preview)
-        for (name,action) in [("Reset Theme",#selector(resetTheme)),("Done",#selector(done))] {
+        for (name,action) in [("Reset Theme",#selector(resetTheme)),("Desktop icon…",#selector(showIcons)),("Done",#selector(done))] {
             let button = SquareButton(title:name,target:self,action:action)
             button.fit(atRight:460)
             if name == "Reset Theme" { button.setFrameOrigin(NSPoint(x:20,y:20)) }
+            if name == "Desktop icon…" { button.setFrameOrigin(NSPoint(x:148,y:20)) }
             button.bezelStyle = .regularSquare
             if name == "Done" { button.keyEquivalent = "\r" }
             view.addSubview(button)
@@ -332,6 +452,7 @@ final class AppearancePanel: SquarePanel {
         desk?.stamps = times.state == .on
         desk?.restyle(presets.indexOfSelectedItem)
     }
+    @objc private func showIcons() { IconPanel().run(over:self) }
     @objc private func resetTheme() {
         preferences.removeObject(forKey:"colours.\(theme)")
         desk?.restyle(theme)

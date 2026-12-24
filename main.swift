@@ -2,6 +2,7 @@ import AppKit
 import Sparkle
 
 extension Desk {
+    var rejoinTitle:String { IRC.rejoinEnabled ? "Disable Channel Rejoin" : "Enable Channel Rejoin" }
     var favoritesKey:String { "favorites." + client.host.lowercased() }
     func showMenu(_ name:String,_ x:CGFloat,_ y:CGFloat) {
         var menu:NSMenu?
@@ -21,6 +22,10 @@ extension Desk {
             menu = m
         default:
             menu = NSApp.mainMenu?.item(withTitle:name)?.submenu?.copy() as? NSMenu
+            if welcoming,let menu {
+                let available = ["Quick Connect","Add Server…","Appearance…","Desktop icon…","Timestamps",rejoinTitle,"Check for Updates…",delegate.updateToggleTitle]
+                for item in menu.items where !available.contains(item.title) { menu.removeItem(item) }
+            }
         }
         if let menu { dropdown.present(menu,on:self,x:x,y:y) }
     }
@@ -33,24 +38,53 @@ extension Desk {
         else { saved.append(channel) }
         UserDefaults.standard.set(saved,forKey:favoritesKey)
     }
-    func connect() {
-        let keys = ["Server","Port","Nickname","Channel"]
-        let initial = ["irc.libera.chat","6697","guest"+String(Int.random(in:1000...9999)),""]
-        let rows = keys.enumerated().map { ($1,preferences.string(forKey:$1) ?? initial[$0]) }
-        let dialog = PromptPanel("Connect to IRC",action:"Connect",rows:rows,connection:true)
-        defer { focus() }
-        guard let values = dialog.run(over:window,check:{ v in
-            guard IRC.valid(v[0]) else { return "Enter a server name without spaces." }
-            guard let port = UInt16(v[1]),port > 0 else { return "Enter a port between 1 and 65535." }
-            guard IRC.valid(v[2]) else { return "Enter a nickname without spaces." }
-            guard v[3].isEmpty || (IRC.valid(v[3]) && Room(v[3]).channel) else { return "Start the channel with # or leave it blank." }
-            return nil
-        }),let port = UInt16(values[1]) else { return }
-        for (key,value) in zip(keys,values) { preferences.set(value,forKey:key) }
-        client.connect(values[0],port:port,tls:dialog.tls.state == .on,name:values[2],join:values[3])
-        history.removeAll(); cursor = 0; draft = ""; input.stringValue = ""
+    func quickConnect() {
+        let saved = ServerProfile.saved
+        guard !saved.isEmpty else { connect(); return }
+        let menu = NSMenu()
+        for profile in saved {
+            let item = menu.addItem(withTitle:profile.title,action:#selector(connectSaved(_:)),keyEquivalent:"")
+            item.target = self
+            item.representedObject = profile
+            item.image = NSImage(systemSymbolName:profile.tls ? "lock" : "lock.open",accessibilityDescription:profile.tls ? "TLS" : "Unencrypted")
+        }
+        menu.addItem(withTitle:"Manage Servers…",action:#selector(command(_:)),keyEquivalent:"").target = self
+        guard let logo = keys.first(where:{ $0.icon == "logo" || $0.icon == "saved" }) else { connect(); return }
+        let top = logo.frame.maxY+5
+        let height = CGFloat(menu.items.count)*24+8
+        let above = welcoming && top+height > bounds.height
+        dropdown.present(menu,on:self,x:logo.frame.minX,y:above ? max(48,logo.frame.minY-5-height) : top)
+    }
+    @objc private func connectSaved(_ item:NSMenuItem) {
+        if let profile = item.representedObject as? ServerProfile { joinServer(profile) }
+    }
+    private func joinServer(_ profile:ServerProfile) {
+        addServer(profile.host,profile.port,profile.tls,profile.nick,profile.channel)
+    }
+    func connect(current:Bool = false) {
+        let initial:ServerProfile
+        if current && client.port != 0 {
+            initial = ServerProfile(host:client.host,port:client.port,nick:client.nick,channel:client.current.channel ? client.current.name : "",tls:client.usesTLS,name:"")
+        } else {
+            initial = ServerProfile(host:preferences.string(forKey:"Server") ?? "irc.libera.chat",
+                                    port:UInt16(preferences.string(forKey:"Port") ?? "") ?? 6697,
+                                    nick:IRC.defaultNickname,
+                                    channel:"",
+                                    tls:preferences.object(forKey:"lastServerTLS") as? Bool ?? true,name:"")
+        }
+        var profileForDialog = initial
+        if welcoming, let endpoint = launchEndpoint {
+            profileForDialog = ServerProfile(host:endpoint.host,port:endpoint.port,nick:initial.nick,channel:"",tls:endpoint.tls,name:"")
+        }
+        let dialog = ConnectionPanel(initial:profileForDialog)
+        defer { refreshSavedServers(); focus() }
+        guard dialog.run(over:window,check:ServerProfile.error) != nil,let profile = dialog.profile else { return }
+        for (key,value) in zip(["Server","Port","Nickname"],profile.fields) { preferences.set(value,forKey:key) }
+        preferences.set(profile.tls,forKey:"lastServerTLS")
+        joinServer(profile)
     }
     func prompt(_ join:Bool,nick:Bool = false) {
+        guard !welcoming else { connect(); return }
         let dialog = PromptPanel(join ? "Join a channel" : nick ? "Change nickname" : "Private conversation",
                                  action:join ? "Join" : nick ? "Change" : "Query",
                                  rows:[(join ? "Channel" : "Nickname",nick ? client.nick : "")])
@@ -61,7 +95,7 @@ extension Desk {
         let name = values[0]
         client.input((join ? "/join " : nick ? "/nick " : "/query ") + (join && !Room(name).channel ? "#" : "") + name)
     }
-    func popup(_ titles:[String],_ action:Selector,_ x:CGFloat,_ y:CGFloat,checked:Int? = nil) {
+    func popup(_ titles:[String],_ action:Selector,_ x:CGFloat,_ y:CGFloat,checked:Int? = nil,alignRight:Bool = false) {
         let m = NSMenu()
         for (i,t) in titles.enumerated() {
             let item = m.addItem(withTitle:t,action:action,keyEquivalent:"")
@@ -71,7 +105,7 @@ extension Desk {
                 item.image = colourChip(i)
             }
         }
-        dropdown.present(m,on:self,x:x,y:y)
+        dropdown.present(m,on:self,x:x,y:y,alignRight:alignRight)
     }
     func windows(_ x:CGFloat = 150) { popup(client.rooms.map(\.name),#selector(go(_:)),x,82) }
     func colors() {
@@ -92,10 +126,18 @@ extension Desk {
     }
     @objc func command(_ sender:NSMenuItem) {
         switch sender.title {
+        case "Enable Channel Rejoin", "Disable Channel Rejoin":
+            let item = NSApp.mainMenu?.item(withTitle:"Tools")?.submenu?.item(withTitle:rejoinTitle)
+            IRC.rejoinEnabled.toggle()
+            item?.title = rejoinTitle
+            for server in servers { server.updateRejoinPreference() }
         case "Server Tree": toggleTree()
         case "Maximize or Restore": zoomPane()
         case "Send Message": submit()
-        case "Connect…": connect()
+        case "Connect…", "Add Server…", "Manage Servers…": connect()
+        case "Quick Connect": quickConnect()
+        case "Save Current Server…": connect(current:true)
+        case "Close Server": closeServer()
         case "Disconnect": client.disconnect()
         case "Channel List": openList()
         case "Join Channel…": prompt(true)
@@ -106,6 +148,7 @@ extension Desk {
         case "Previous": step(-1)
         case "Windows": windows()
         case "Appearance…": colors()
+        case "Desktop icon…": IconPanel().run(over:window)
         case "Timestamps": toggleTime()
         case "Clear": client.input("/clear")
         case "Bold": insert("␂")
@@ -129,9 +172,9 @@ extension Desk {
             }
         }
         add("Prothid",[("About Prothid","",#selector(NSApplication.orderFrontStandardAboutPanel(_:))),("Check for Updates…","",nil),("Hide Prothid","h",#selector(NSApplication.hide(_:))),("Quit Prothid","q",#selector(NSApplication.terminate(_:)))])
-        add("File",[("Connect…","k",nil),("Disconnect","",nil),("Join Channel…","j",nil),("New Query…","n",nil),("Change Nickname…","",nil),("Close Conversation","w",nil)])
+        add("File",[("Quick Connect","d",nil),("Add Server…","k",nil),("Save Current Server…","",nil),("Disconnect","",nil),("Close Server","",nil),("Join Channel…","j",nil),("New Query…","n",nil),("Change Nickname…","",nil),("Close Conversation","w",nil)])
         add("Edit",[("Undo","z",Selector(("undo:"))),("Redo","Z",Selector(("redo:"))),("Cut","x",#selector(NSText.cut(_:))),("Copy","c",#selector(NSText.copy(_:))),("Paste","v",#selector(NSText.paste(_:))),("Select All","a",#selector(NSText.selectAll(_:))),("Clear","l",nil)])
-        add("Tools",[("Appearance…","",nil),("Bold","b",nil),("Underline","u",nil),("Colour","K",nil),("Reset Formatting","r",nil)])
+        add("Tools",[("Appearance…","",nil),("Desktop icon…","",nil),(rejoinTitle,"",nil),("Bold","b",nil),("Underline","u",nil),("Colour","K",nil),("Reset Formatting","r",nil)])
         add("View",[("Appearance…","t",nil),("Timestamps","",nil),("Server Tree","T",nil)])
         add("Commands",[("Channel List","L",nil),("Join Channel…","",nil),("New Query…","",nil),("Change Nickname…","",nil),("Send Message","",nil),("IRC Commands","",nil)])
         add("Window",[("Maximize or Restore","",nil),("Windows","0",nil),("Previous","[",nil),("Next","]",nil)])
@@ -195,6 +238,7 @@ final class App: NSObject,NSApplicationDelegate,NSWindowDelegate,SPUUpdaterDeleg
     }
     var window:NSWindow!
     func applicationDidFinishLaunching(_ notification:Notification) {
+        NSApp.applicationIconImage = DesktopIcon.image(DesktopIcon.selected)
         let area = NSScreen.main?.visibleFrame ?? NSRect(x:0,y:0,width:1440,height:900)
         let frame = NSRect(x:0,y:0,width:min(1536,area.width-32),height:min(998,area.height-32))
         let desk = Desk(frame:frame)

@@ -15,6 +15,7 @@ base=https://github.com/$repo/releases
 [[ $(read_info SUFeedURL) == "$base/latest/download/appcast.xml" ]] || fail "Feed URL and release repository disagree."
 key_args=(--account "$account")
 case $mode in
+    local) ;;
     test-update) destination=.build/update-test ;;
     release|publish)
         [[ ${SIGN_IDENTITY:-} == "Developer ID Application: "* ]] || fail "Set SIGN_IDENTITY to your full Developer ID Application certificate name."
@@ -45,13 +46,46 @@ out="$work/assets"
 mkdir -p "$contents"/{MacOS,Resources,Frameworks} "$out"
 cp Info.plist "$contents/"
 cp Prothid.icns "$contents/Resources/"
+mkdir -p "$contents/Resources/Icons"
+cp Icons/*.png "$contents/Resources/Icons/"
 cp "$sparkle/LICENSE" "$contents/Resources/Sparkle-License.txt"
 framework="$contents/Frameworks/Sparkle.framework"
-ditto "$sparkle/Sparkle.framework" "$framework"
-for arch in arm64 x86_64; do
-    swiftc -O -whole-module-optimization -target "$arch-apple-macosx14.0" -F "$sparkle" -Xlinker -rpath -Xlinker @executable_path/../Frameworks ./*.swift -o "$work/$arch"
+helpers="$framework/Versions/B"
+archs=(arm64 x86_64)
+if [[ $mode == local ]]; then
+    archs=("$(uname -m)")
+    ditto --arch "${archs[0]}" "$sparkle/Sparkle.framework" "$framework"
+else
+    ditto "$sparkle/Sparkle.framework" "$framework"
+fi
+# Prothid is unsandboxed. Keep Sparkle's runtime, updater, localisations and licence.
+for component in Headers PrivateHeaders Modules XPCServices; do
+    rm -rf "$framework/$component" "$helpers/$component"
 done
-lipo -create "$work/arm64" "$work/x86_64" -output "$contents/MacOS/Prothid"
+binaries=()
+for arch in "${archs[@]}"; do
+    swiftc -Osize -whole-module-optimization -target "$arch-apple-macosx14.0" -F "$sparkle" -Xlinker -dead_strip -Xlinker -rpath -Xlinker @executable_path/../Frameworks ./*.swift -o "$work/$arch"
+    strip -x "$work/$arch"
+    binaries+=("$work/$arch")
+done
+if [[ $mode == local ]]; then
+    mv "${binaries[0]}" "$contents/MacOS/Prothid"
+else
+    lipo -create "${binaries[@]}" -output "$contents/MacOS/Prothid"
+fi
+if [[ $mode == local || $mode == test-update ]]; then
+    codesign --force --sign - "$framework"
+fi
+if [[ $mode == local ]]; then
+    codesign --force --sign - "$app"
+    codesign --verify --strict --deep "$app"
+    if [[ -d Prothid.app ]]; then mv Prothid.app "$work/previous.app"; fi
+    if ! mv "$app" Prothid.app; then
+        if [[ -d $work/previous.app ]]; then mv "$work/previous.app" Prothid.app; fi
+        fail "Could not replace the local app."
+    fi
+    exit 0
+fi
 archive() { ditto -c -k --sequesterRsrc --keepParent "$app" "$1"; }
 if [[ $mode == test-update ]]; then
     account=$account.updatetest
@@ -68,8 +102,7 @@ print(key.publicKey.rawRepresentation.base64EncodedString())' "$work/test.key")
     codesign --force --sign - "$app"
 else
     sign() { codesign --force --timestamp --options runtime --sign "$SIGN_IDENTITY" "$1"; }
-    helpers="$framework/Versions/B"
-    for binary in "$helpers"/XPCServices/*.xpc "$helpers/Autoupdate" "$helpers/Updater.app" "$framework" "$app"; do
+    for binary in "$helpers/Autoupdate" "$helpers/Updater.app" "$framework" "$app"; do
         sign "$binary"
     done
     codesign --verify --deep --strict "$app"
@@ -97,8 +130,8 @@ if [[ $mode == test-update ]]; then
     cp "$out/$zip" "$work/modified.zip"
     printf x >> "$work/modified.zip"
     sed 's/<title>Prothid/<title>Changed/' "$feed" > "$work/modified.xml"
-    if "$sparkle/bin/sign_update" "${key_args[@]}" --verify "$work/modified.zip" "$signature" 2>/dev/null ||
-       "$sparkle/bin/sign_update" "${key_args[@]}" --verify "$work/modified.xml" 2>/dev/null; then
+    if "$sparkle/bin/sign_update" "${key_args[@]}" --verify "$work/modified.zip" "$signature" >/dev/null 2>&1 ||
+       "$sparkle/bin/sign_update" "${key_args[@]}" --verify "$work/modified.xml" >/dev/null 2>&1; then
         fail "Modified update accepted."
     fi
     echo "Rejected modified ZIP and feed."

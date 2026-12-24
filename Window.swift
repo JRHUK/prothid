@@ -10,12 +10,21 @@ final class Key:NSButton {
     override func performClick(_ sender:Any?) { if isEnabled { actionBlock() } }
     @objc func runAction() { performClick(nil) }
     override func draw(_ rect:NSRect) {
+        if icon == "connect" || icon == "options" || icon == "saved" {
+            let button = icon == "connect"
+            if button || isHighlighted {
+                (button ? (isHighlighted ? secondary : accent) : selectionFill).setFill()
+                NSBezierPath(roundedRect:bounds,xRadius:7,yRadius:7).fill()
+            }
+            label(caption,bounds,button ? canvas : primary,.systemFont(ofSize:13,weight:button ? .semibold : .medium),center:true)
+            return
+        }
         if isHighlighted { fill(bounds,rgb(0x2c2a2e)) }
         if kind == "menu" {
             label(caption,bounds.offsetBy(dx:0,dy:-1),isHighlighted ? accent : primary,menuFont,center:true)
             return
         }
-        if icon == "logo" { lightning(6,6); return }
+        if icon == "logo" { DesktopIcon.drawLogo(in:bounds.insetBy(dx:3,dy:3)); return }
         let color = icon == "arrow.down.circle.fill" ? positive : kind == "quiet" ? secondary : accent
         let size:CGFloat = icon == "person.2" ? 12 : 14
         let config = NSImage.SymbolConfiguration(pointSize:size,weight:.medium).applying(.init(paletteColors:[color]))
@@ -28,34 +37,46 @@ final class Key:NSButton {
 
 final class RoomTree: NSView {
     weak var desk:Desk?
-    var collapsed = Set<String>()
-    private var rows = [(String,Int,Room?)]()
+    private var rows = [(String,Int,Room?,IRC)]()
     private let rowHeight:CGFloat = 26
     private var indent:CGFloat { bounds.width < 172 ? 14 : 17 }
     static let contentInset:CGFloat = 9
     private let rootX = contentInset + 5
-    private var lastBranch = 0
+    private var branches = [(Int,Int)]()
     override func acceptsFirstMouse(for event:NSEvent?) -> Bool { true }
     override var isFlipped:Bool { true }
     func reload() {
         guard let d = desk else { return }
-        let c = d.client
-        rows = [(c.host.uppercased(),0,c.status)]
-        if !collapsed.contains("network") {
-            rows.append((c.directory.name,1,c.directory))
+        rows.removeAll(keepingCapacity:true)
+        branches.removeAll(keepingCapacity:true)
+        let hosts = Dictionary(grouping:d.servers) { $0.host.lowercased() }
+        for c in d.servers {
+            let root = rows.count
+            let duplicate = (hosts[c.host.lowercased()]?.count ?? 0) > 1
+            let title = c.host.uppercased() + (duplicate ? ":\(c.port) \(c.nick)" : "")
+            rows.append((title,0,c.status,c))
+            if c.collapsed.contains("network") { continue }
+            rows.append((c.directory.name,1,c.directory,c))
+            var last = rows.count-1
             for channel in [true,false] {
                 let rooms = c.rooms.dropFirst().filter { $0 !== c.directory && $0.channel == channel }
                 if rooms.isEmpty { continue }
                 let folder = channel ? "Channels" : "Queries"
-                rows.append(("\(folder) (\(rooms.count))",1,nil))
-                if !collapsed.contains(folder) {
-                    for r in rooms { rows.append((r.name,2,r)) }
+                last = rows.count
+                rows.append(("\(folder) (\(rooms.count))",1,nil,c))
+                if !c.collapsed.contains(folder) {
+                    for r in rooms { rows.append((r.name,2,r,c)) }
                 }
             }
+            branches.append((root,last))
         }
-        lastBranch = rows.lastIndex { $0.1 == 1 } ?? 0
         frame.size = NSSize(width:d.tree.contentSize.width,height:max(d.tree.contentSize.height,CGFloat(rows.count)*rowHeight+6))
         needsDisplay = true
+    }
+    func reveal(_ room:Room) {
+        if let i = rows.firstIndex(where:{ $0.2 === room }) {
+            scrollToVisible(NSRect(x:0,y:CGFloat(i)*rowHeight+3,width:bounds.width,height:rowHeight))
+        }
     }
     override func draw(_ rect:NSRect) {
         fill(rect,shell)
@@ -72,8 +93,8 @@ final class RoomTree: NSView {
             lines.line(to:NSPoint(x:endX+0.5,y:endY+0.5))
         }
         let mid = 3 + floor(rowHeight/2)
-        if lastBranch > 0 { branch(rootX+indent,mid+8,rootX+indent,mid+CGFloat(lastBranch)*rowHeight) }
-        for (i,(_,depth,_)) in rows.enumerated() {
+        for (root,last) in branches { branch(rootX+indent,mid+CGFloat(root)*rowHeight+8,rootX+indent,mid+CGFloat(last)*rowHeight) }
+        for (i,(_,depth,_,_)) in rows.enumerated() {
             let y = mid + CGFloat(i)*rowHeight
             let x = rootX + CGFloat(depth)*indent
             if depth > 0 { branch(x,y,x+9,y) }
@@ -81,7 +102,7 @@ final class RoomTree: NSView {
         }
         rgb(0x57535d).setStroke()
         lines.stroke()
-        for (i,(title,depth,room)) in rows.enumerated() {
+        for (i,(title,depth,room,c)) in rows.enumerated() {
             let y = CGFloat(i)*rowHeight+3
             if y+rowHeight < rect.minY || y > rect.maxY { continue }
             let x = rootX + CGFloat(depth)*indent
@@ -92,11 +113,10 @@ final class RoomTree: NSView {
                 fill(box,secondary)
                 fill(box.insetBy(dx:1,dy:1),shell)
                 fill(NSRect(x:x-3,y:cy,width:7,height:1),accent)
-                if collapsed.contains(key) { fill(NSRect(x:x,y:cy-3,width:1,height:7),accent) }
+                if c.collapsed.contains(key) { fill(NSRect(x:x,y:cy-3,width:1,height:7),accent) }
             }
             if depth == 0 {
-                let c = desk?.client
-                (c?.online == true || c?.demo == true ? positive : c?.state == "Offline" ? danger : warning).setFill()
+                (c.online ? positive : c.state == "Offline" ? danger : warning).setFill()
                 NSBezierPath(ovalIn:NSRect(x:x+indent-3,y:cy-3,width:7,height:7)).fill()
             }
             let start = x + (depth == 0 ? 28 : 12)
@@ -112,20 +132,75 @@ final class RoomTree: NSView {
         let p = convert(event.locationInWindow,from:nil)
         let i = Int(floor((p.y-3)/rowHeight))
         guard rows.indices.contains(i),let d = desk else { return }
-        let (title,depth,room) = rows[i]
-        if room === d.client.directory && !d.client.rooms.contains(where:{ $0 === room }) {
-            d.openList()
-        } else if let room, depth != 0 || p.x > rootX+8 { d.show(room) }
-        else {
+        let (title,depth,room,c) = rows[i]
+        if let room, depth != 0 || p.x > rootX+8 {
+            d.activate(c,room:room)
+        } else {
             let key = depth == 0 ? "network" : String(title.prefix { $0 != " " })
-            if !collapsed.insert(key).inserted { collapsed.remove(key) }
+            if !c.collapsed.insert(key).inserted { c.collapsed.remove(key) }
             reload()
         }
     }
 }
 
 final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
-    let client = IRC()
+    private(set) var client = IRC()
+    private(set) var servers = [IRC]()
+    var welcoming:Bool { servers.isEmpty }
+    private var hasSavedServers = !ServerProfile.saved.isEmpty
+    private var welcomeError = ""
+    private var addressBox:NSRect {
+        NSRect(x:floor(bounds.midX)-222,y:floor(bounds.midY)+38,width:444,height:52)
+    }
+    func refreshSavedServers() {
+        hasSavedServers = !ServerProfile.saved.isEmpty
+        if welcoming { updateLayout() }
+    }
+    private func observe(_ server:IRC) {
+        server.changed = { [weak self] in self?.schedule() }
+        server.addServer = { [weak self] in self?.addServer($0,$1,$2,$3,$4) }
+    }
+    func addServer(_ host:String,_ port:UInt16,_ tls:Bool,_ nick:String,_ join:String) {
+        let server = IRC()
+        observe(server)
+        server.connect(host,port:port,tls:tls,name:nick,join:join)
+        if welcoming { input.stringValue = ""; welcomeError = "" }
+        servers.append(server)
+        treeVisible = true
+        activate(server,room:server.status)
+        branches.reveal(server.status)
+    }
+    func activate(_ server:IRC,room:Room) {
+        client.active = false
+        client = server
+        client.active = true
+        if room === server.directory && !server.rooms.contains(where:{ $0 === room }) {
+            server.select(server.status)
+            refresh()
+            openList()
+        } else {
+            server.select(room)
+            refresh()
+            focus()
+        }
+    }
+    func closeServer() {
+        guard !welcoming else { return }
+        if client.state != "Offline" { client.disconnect() }
+        servers.removeAll { $0 === client }
+        if servers.isEmpty {
+            client = IRC()
+            observe(client)
+            input.stringValue = ""
+            branches.reload()
+            refresh()
+            focus()
+            return
+        }
+        let next = servers[servers.count-1]
+        activate(next,room:next.current)
+        branches.reveal(next.current)
+    }
     let directoryScroll = NSScrollView()
     let directoryTable = NSTableView()
     private var directoryRows = [ChannelEntry]()
@@ -142,21 +217,50 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
     }
 
     func openList() {
-        guard client.demo || client.online else { connect(); return }
+        guard client.online else { connect(); return }
         client.requestList()
         refresh()
         updateLayout()
         focus()
     }
-    private func filterChannels() {
-        let query = input.stringValue
-        directoryRows = query.isEmpty || query.hasPrefix("/") ? client.channels : client.channels.filter {
-            $0.name.localizedCaseInsensitiveContains(query) || $0.topic.localizedCaseInsensitiveContains(query)
-        }
+    private var filterTask:Task<Void,Never>?
+    private var joinWhenFiltered = false
+    private func displayChannels(_ entries:[ChannelEntry]) {
+        directoryRows = entries
         directoryTable.deselectAll(nil)
         directoryTable.reloadData()
     }
+    private func filterChannels() {
+        joinWhenFiltered = false
+        filterTask?.cancel()
+        filterTask = nil
+        let query = input.stringValue
+        let entries = client.channels
+        guard !query.isEmpty && !query.hasPrefix("/") else { displayChannels(entries); return }
+        let matches:@Sendable (ChannelEntry)->Bool = {
+            $0.name.localizedCaseInsensitiveContains(query) || $0.topic.localizedCaseInsensitiveContains(query)
+        }
+        if entries.count < 1000 { displayChannels(entries.filter(matches)); return }
+        displayChannels([])
+        filterTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority:.userInitiated) {
+                var results = [ChannelEntry]()
+                for entry in entries {
+                    if Task.isCancelled { break }
+                    if matches(entry) { results.append(entry) }
+                }
+                return results
+            }
+            let results = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled,let self,self.browsing,self.input.stringValue == query else { return }
+            self.filterTask = nil
+            self.displayChannels(results)
+            if self.joinWhenFiltered && results.count == 1 { self.submit() }
+        }
+    }
     func controlTextDidChange(_ notification:Notification) {
+        if welcoming && !welcomeError.isEmpty { welcomeError = ""; needsDisplay = true }
         if browsing { filterChannels(); setNeedsDisplay(composer) }
     }
     @objc func joinListed() {
@@ -195,7 +299,11 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
     var keys = [Key]()
     var readyVersion:String?
 
-    var history = [String](), cursor = 0, draft = ""
+    private var history:[String] {
+        get { client.history }
+        set { client.history = newValue }
+    }
+    var cursor = 0, draft = ""
     var drawn: Room?, count = 0, generation = -1
     private var rosterVersion = -1
     private struct Chrome: Equatable {
@@ -213,7 +321,7 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
     var settings:AppearancePanel?
     var treeVisible = true
     var membersVisible = true
-    var left:CGFloat { treeVisible ? min(250,max(184,floor(bounds.width*0.24))) : 0 }
+    var left:CGFloat { treeVisible && !welcoming ? min(250,max(184,floor(bounds.width*0.24))) : 0 }
     var usersWidth:CGFloat { client.current.channel && membersVisible && bounds.width >= 820 ? min(180,floor(bounds.width*0.19)) : 0 }
     private let rim:CGFloat = 8
     private let composerColor = rgb(0x2a2a2e)
@@ -314,8 +422,7 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
         input.action = #selector(submit)
         input.setAccessibilityLabel("Message or IRC command")
         addSubview(input)
-        client.changed = { [weak self] in self?.schedule() }
-        client.loadDemo()
+        observe(client)
         refresh()
     }
     required init?(coder:NSCoder) { fatalError() }
@@ -337,7 +444,9 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
             f.toolTip = f.stringValue
             return f
         }
-        let f = ChatField(labelWithString:"")
+        let id = NSUserInterfaceItemIdentifier("nick")
+        let f = tableView.makeView(withIdentifier:id,owner:self) as? ChatField ?? ChatField(labelWithString:"")
+        f.identifier = id
         let nick = String(names[row].drop { "~&@%+".contains($0) })
         let prefix = String(names[row].dropLast(nick.count))
         let mark = paper.brightnessComponent > 0.65 ? colours[6] : prefix.first == "+" ? positive : colours[4]
@@ -354,9 +463,45 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
         focus()
     }
     func focus() { if input.currentEditor() == nil { window?.makeFirstResponder(input) } }
+    var launchAddress:String {
+        let value = input.stringValue.trimmingCharacters(in:.whitespaces)
+        let parts = value.split(maxSplits:1,whereSeparator:{ $0.isWhitespace })
+        if let command = parts.first?.lowercased(), command == "/server" || command == "/connect" {
+            return parts.count == 2 ? String(parts[1]) : ""
+        }
+        return value
+    }
+    var launchEndpoint:(host:String,port:UInt16,tls:Bool)? {
+        let address = launchAddress
+        if let endpoint = IRC.endpoint(address) { return endpoint }
+        let host:String, port:String
+        if address.hasPrefix("["),let split = address.range(of:"]:") {
+            host = String(address.dropFirst()[..<split.lowerBound])
+            port = String(address[split.upperBound...])
+        } else {
+            let parts = address.split(separator:":",omittingEmptySubsequences:false)
+            guard parts.count == 2 else { return nil }
+            host = String(parts[0])
+            port = String(parts[1])
+        }
+        guard !host.isEmpty, !port.isEmpty, !address.contains(where:{ $0.isWhitespace }) else { return nil }
+        return IRC.endpoint(host+" "+port)
+    }
     @objc func submit() {
         let s = input.stringValue
+        if welcoming {
+            if launchAddress.isEmpty { connect(); return }
+            guard let endpoint = launchEndpoint, IRC.valid(endpoint.host) else {
+                welcomeError = "Enter a hostname or IP, optionally followed by a port."
+                needsDisplay = true
+                focus()
+                return
+            }
+            addServer(endpoint.host,endpoint.port,endpoint.tls,IRC.defaultNickname,"")
+            return
+        }
         if browsing && !s.hasPrefix("/") {
+            if filterTask != nil { joinWhenFiltered = true; return }
             let index = directoryTable.selectedRow
             if directoryRows.indices.contains(index) || directoryRows.count == 1 {
                 client.input("/join " + directoryRows[max(0,index)].name)
@@ -365,12 +510,19 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
             return
         }
         guard !s.isEmpty else { return }
-        let commandName = s.prefix { !$0.isWhitespace }.lowercased()
-        if history.last != s && commandName != "/cs" && commandName != "/chanserv" { history.append(s) }
+        let sensitive = IRC.sensitive(s)
+        if history.last != s && !sensitive { history.append(s) }
         if history.count > 100 { history.removeFirst() }
         cursor = history.count
         draft = ""
         input.stringValue = ""
+        client.current.draft = ""
+        if sensitive {
+            client.input(s)
+            if browsing { filterChannels(); setNeedsDisplay(composer) }
+            focus()
+            return
+        }
         let command = s.trimmingCharacters(in:.whitespaces).lowercased()
         if command == "/connect" || command == "/server" { connect() }
         else {
@@ -378,25 +530,25 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
                 .replacingOccurrences(of:"␂",with:"\u{2}")
                 .replacingOccurrences(of:"␟",with:"\u{1f}")
                 .replacingOccurrences(of:"␏",with:"\u{f}")
-            let status = client.status
             client.input(message)
             if browsing { filterChannels(); setNeedsDisplay(composer) }
-            if client.status !== status { history.removeAll(); cursor = 0 }
         }
         focus()
     }
     func control(_ control:NSControl,textView:NSTextView,doCommandBy selector:Selector) -> Bool {
         switch selector {
         case #selector(NSResponder.moveUp(_:)),#selector(NSResponder.moveDown(_:)):
-            if cursor == history.count { draft = input.stringValue }
+            if cursor == history.count { draft = IRC.sensitive(input.stringValue) ? "" : input.stringValue }
             cursor = max(0,min(history.count,cursor + (selector == #selector(NSResponder.moveUp(_:)) ? -1 : 1)))
             input.stringValue = cursor == history.count ? draft : history[cursor]
+            if browsing { filterChannels() }
             textView.setSelectedRange(NSRange(location:(input.stringValue as NSString).length,length:0))
         case #selector(NSResponder.insertTab(_:)):
             let s = textView.string as NSString
             let before = s.substring(to:textView.selectedRange().location)
             let word = String(before.reversed().prefix { !$0.isWhitespace }.reversed())
-            if !word.isEmpty, let n = names.map({ String($0.drop { "~&@%+".contains($0) }) }).first(where:{ fold($0).hasPrefix(fold(word)) }) {
+            let prefix = fold(word)
+            if !word.isEmpty, let n = names.lazy.map({ String($0.drop { "~&@%+".contains($0) }) }).first(where:{ fold($0).hasPrefix(prefix) }) {
                 textView.insertText(n + (before == word ? ": " : " "),replacementRange:NSRange(location:(before as NSString).length-(word as NSString).length,length:(word as NSString).length))
             }
         default: return false
@@ -416,8 +568,7 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
         scheduled = false
         let r = client.current
         if composing !== r {
-
-                composing?.draft = input.stringValue
+            if let composing { composing.draft = IRC.sensitive(input.stringValue) ? "" : input.stringValue }
             composing = r
             input.stringValue = r.draft
             cursor = history.count
@@ -443,9 +594,10 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
             drawn = r
         }
         let reset = generation != r.generation || count > r.lines.count
-        if switching && !browsing && !directoryRows.isEmpty {
-            directoryRows.removeAll()
-            directoryTable.reloadData()
+        if switching && !browsing {
+            filterTask?.cancel()
+            filterTask = nil
+            if !directoryRows.isEmpty { displayChannels([]) }
         }
         if browsing && (switching || reset || directoryVersion != client.listVersion) {
             directoryVersion = client.listVersion
@@ -455,9 +607,10 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
             filterChannels()
         }
         if switching || reset {
-            input.placeholderAttributedString = browsing ? nil : NSAttributedString(string:"try /help",attributes:[.font:interfaceFont,.foregroundColor:secondary,.obliqueness:0.15])
-            input.setAccessibilityLabel(browsing ? "Filter channels or topics" : "Message or IRC command")
+            input.placeholderAttributedString = browsing ? nil : NSAttributedString(string:welcoming ? "Server address" : "try /help",attributes:[.font:interfaceFont,.foregroundColor:secondary,.obliqueness:welcoming ? 0 : 0.15])
+            input.setAccessibilityLabel(welcoming ? "Server address and optional port" : browsing ? "Filter channels or topics" : "Message or IRC command")
         }
+        let textChanged = switching || reset || count != r.lines.count
         let bottom = switching || reset || transcript.visibleRect.maxY >= transcript.bounds.maxY-6
         if reset {
             transcript.textStorage?.beginEditing()
@@ -497,17 +650,28 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
                 editor.insertionPointColor = accent
             }
         }
-        let next = Chrome(tabs:client.rooms.map { String($0.unreadCount) + $0.name },
+        let next = Chrome(tabs:servers.flatMap { server in
+            [server.state,server.nick] + server.rooms.map { String($0.unreadCount) + $0.name }
+        },
                           room:ObjectIdentifier(r),nick:client.nick,host:client.host,state:client.state,
                           topic:r.topic,users:names.count,stamps:stamps)
         if chrome != next {
+            let previous = chrome
             chrome = next
-            needsLayout = true
-            layoutSubtreeIfNeeded()
-            needsDisplay = true
+            if let previous, previous.room == next.room, previous.nick == next.nick,
+               previous.users == next.users, previous.stamps == next.stamps {
+                if treeVisible && previous.tabs != next.tabs { branches.reload() }
+                if previous.state != next.state || previous.topic != next.topic {
+                    setNeedsDisplay(NSRect(x:interior.minX,y:menuBottom,width:interior.width,height:headerBottom-menuBottom))
+                }
+            } else {
+                updateLayout()
+            }
         }
-        transcript.anchor()
-        if bottom { transcript.scrollToEndOfDocument(nil) }
+        if textChanged {
+            transcript.anchor()
+            if bottom { transcript.scrollToEndOfDocument(nil) }
+        }
     }
     func restyle(_ index:Int) {
         theme = index
@@ -525,12 +689,19 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
         stamps.toggle()
         restyle(theme)
     }
-    private func actions(_ titles:[String],at x:CGFloat,y:CGFloat? = nil) {
-        popup(titles,#selector(command(_:)),x,y ?? headerBottom)
+    private func actions(_ titles:[String],y:CGFloat? = nil) {
+        popup(titles,#selector(command(_:)),interior.maxX,y ?? headerBottom,alignRight:true)
     }
     private func nextUnread() {
-        if let room = client.rooms.first(where:{ $0.unread }) { show(room) }
-        else { actions(["Windows","Channel List"],at:bounds.width-232,y:menuBottom) }
+        for server in [client] + servers.filter({ $0 !== client }) {
+            if let room = server.rooms.first(where:{ $0.unread }) {
+                server.collapsed.removeAll()
+                activate(server,room:room)
+                branches.reveal(room)
+                return
+            }
+        }
+        actions(["Windows","Channel List"],y:menuBottom)
     }
     func alignWindowButtons() {
         guard let window, !window.styleMask.contains(.fullScreen),
@@ -550,15 +721,15 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
         let w = interior.maxX,h = bounds.height,l = interior.minX,u = usersWidth
         let bottom = h-entryHeight
         if dropdown.superview != nil && !bounds.contains(dropdown.frame) { dropdown.dismiss() }
-        tree.isHidden = !treeVisible
-        if treeVisible {
+        tree.isHidden = welcoming || !treeVisible
+        if !tree.isHidden {
             let margin = sidebarInset-RoomTree.contentInset
             tree.frame = NSRect(x:margin,y:headerBottom,width:left-2*margin,height:interior.maxY-headerBottom)
             branches.reload()
         }
         let area = NSRect(x:l,y:headerBottom,width:w-l-u,height:bottom-headerBottom)
         directoryScroll.isHidden = !browsing
-        scroll.isHidden = browsing
+        scroll.isHidden = browsing || welcoming
         people.isHidden = u == 0
         if browsing { directoryScroll.frame = area.insetBy(dx:10,dy:0) }
         let pinned = scroll.contentView.bounds.maxY >= transcript.bounds.maxY-6
@@ -600,39 +771,54 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
             key.actionBlock = { [weak self] in if let self { action(self) } }
             key.needsDisplay = true
         }
-        tool("logo","Connect to server",treeVisible ? sidebarAxis : 60,topicY) { $0.connect() }
-        var menuX:CGFloat = treeVisible ? l+10 : 108
-        for title in ["File","View","Favorites","Tools","Commands","Window","Help"] {
+        if !welcoming { tool("logo","Quick Connect",treeVisible ? sidebarAxis : 60,topicY) { $0.quickConnect() } }
+        var menuX:CGFloat = treeVisible && !welcoming ? l+10 : 108
+        let titles = welcoming ? ["File","View","Tools","Help"] : ["File","View","Favorites","Tools","Commands","Window","Help"]
+        for title in titles {
             let x = menuX
             tool("menu",title,x,toolbarY) { $0.showMenu(title,x,$0.menuBottom) }
             menuX = keys[index-1].frame.maxX
         }
         if let readyVersion {
-            let column = w-menuX > 225 ? 5 : 3
+            let column = welcoming ? 1 : w-menuX > 225 ? 5 : 3
             let x = treeVisible && toolbarX(column)-17 < menuX ? l-24 : toolbarX(column)
             tool("arrow.down.circle.fill","Install Prothid \(readyVersion)…",x,toolbarY) { _ in delegate.checkForUpdates() }
         }
-        if w-menuX > (readyVersion == nil ? 192 : 225) {
-            tool("magnifyingglass",browsing ? "Filter channels" : "Search messages",toolbarX(4),toolbarY) { d in
-                if d.browsing {
-                    d.focus()
-                    d.input.selectText(nil)
-                    return
-                }
-                d.window?.makeFirstResponder(d.transcript)
-                let item = NSMenuItem()
-                item.tag = NSTextFinder.Action.showFindInterface.rawValue
-                d.transcript.performFindPanelAction(item)
+        if welcoming {
+            tool("gearshape","Appearance",toolbarX(0),toolbarY) { $0.colors() }
+            let box = addressBox
+            input.frame = NSRect(x:box.minX+18,y:box.midY-10,width:box.width-136,height:22)
+            tool("connect","Connect",0,0) { $0.submit() }
+            keys[index-1].frame = NSRect(x:box.maxX-102,y:box.minY+8,width:94,height:36)
+            tool("options","Connection settings",0,0) { $0.connect() }
+            keys[index-1].frame = NSRect(x:box.midX-(hasSavedServers ? 145 : 75),y:box.maxY+12,width:150,height:30)
+            if hasSavedServers {
+                tool("saved","Saved servers  ▾",0,0) { $0.quickConnect() }
+                keys[index-1].frame = NSRect(x:box.midX+13,y:box.maxY+12,width:132,height:30)
             }
-            tool("bell","Next unread conversation",toolbarX(3),toolbarY) { $0.nextUnread() }
-        }
-        tool("list.bullet","Channel List",toolbarX(2),toolbarY) { $0.openList() }
-        tool("plus","Join channel",toolbarX(1),toolbarY) { $0.prompt(true) }
-        tool("gearshape","Appearance",toolbarX(0),toolbarY) { $0.colors() }
-        tool("sidebar.left","Server Tree",treeVisible ? l-22 : 28,topicY,true) { $0.toggleTree() }
-        tool("slider.horizontal.3","Channel options",toolbarX(client.current.channel ? 2 : 0)-topicShift,topicY) { $0.actions(["Channel List","Join Channel…","Change Nickname…","Timestamps","Appearance…","Close Conversation"],at:w-240) }
-        if client.current.channel {
-            tool("person.2","Toggle members",toolbarX(1)-topicShift,topicY) { $0.membersVisible.toggle(); $0.updateLayout() }
+        } else {
+            if w-menuX > (readyVersion == nil ? 192 : 225) {
+                tool("magnifyingglass",browsing ? "Filter channels" : "Search messages",toolbarX(4),toolbarY) { d in
+                    if d.browsing {
+                        d.focus()
+                        d.input.selectText(nil)
+                        return
+                    }
+                    d.window?.makeFirstResponder(d.transcript)
+                    let item = NSMenuItem()
+                    item.tag = NSTextFinder.Action.showFindInterface.rawValue
+                    d.transcript.performFindPanelAction(item)
+                }
+                tool("bell","Next unread conversation",toolbarX(3),toolbarY) { $0.nextUnread() }
+            }
+            tool("list.bullet","Channel List",toolbarX(2),toolbarY) { $0.openList() }
+            tool("plus","Join channel",toolbarX(1),toolbarY) { $0.prompt(true) }
+            tool("gearshape","Appearance",toolbarX(0),toolbarY) { $0.colors() }
+            tool("sidebar.left","Server Tree",treeVisible ? l-22 : 28,topicY,true) { $0.toggleTree() }
+            tool("slider.horizontal.3","Channel options",toolbarX(client.current.channel ? 2 : 0)-topicShift,topicY) { $0.actions(["Channel List","Join Channel…","Change Nickname…","Timestamps","Appearance…","Close Conversation"]) }
+            if client.current.channel {
+                tool("person.2","Toggle members",toolbarX(1)-topicShift,topicY) { $0.membersVisible.toggle(); $0.updateLayout() }
+            }
         }
         while keys.count > index { keys.removeLast().removeFromSuperview() }
         needsDisplay = true
@@ -658,6 +844,17 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
             fill(NSRect(x:inner.minX,y:inner.minY,width:inner.width,height:1),white.withAlphaComponent(0.04))
         }
         insetPanel(workspace,12,canvas,0.08)
+        if welcoming {
+            fill(NSRect(x:l,y:menuBottom-1,width:w-l,height:1),divider)
+            let box = addressBox
+            DesktopIcon.drawLogo(in:NSRect(x:box.midX-32,y:box.minY-150,width:64,height:64))
+            label("Connect to a server",NSRect(x:box.minX,y:box.minY-68,width:box.width,height:40),accent,.systemFont(ofSize:28,weight:.semibold),center:true)
+            insetPanel(box,12,composerColor,0.14)
+            if !welcomeError.isEmpty {
+                label(welcomeError,NSRect(x:box.minX,y:box.maxY+46,width:box.width,height:20),danger,.systemFont(ofSize:13),center:true)
+            }
+            return
+        }
         insetPanel(composer,10,composerColor,0.09)
         fill(NSRect(x:l,y:headerBottom,width:w-l,height:bottom-headerBottom),paper)
         func rule(_ x:CGFloat,_ y:CGFloat,_ width:CGFloat,_ height:CGFloat) {
@@ -681,7 +878,7 @@ final class Desk: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableVie
         text(r.name,x,topicY-1,titleWidth+1,accent)
         let sep = x+titleWidth+12
         rule(sep,topicY-10,1,19)
-        let topic = r.topic.isEmpty ? (client.demo ? "Offline demo" : client.state) : r.topic
+        let topic = r.topic.isEmpty ? client.state : r.topic
         let topicWidth = max(0,w-sep-9-controlsWidth)
         let topicRect = NSRect(x:sep+1,y:menuBottom,width:topicWidth,height:headerBottom-menuBottom-1)
         drawTopic(topic,in:topicRect)

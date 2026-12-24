@@ -300,24 +300,3 @@ func messageRow(_ line:Line, stamps:Bool) -> NSAttributedString {
     }
     return result
 }
-
-func lightning(_ x:CGFloat,_ y:CGFloat) {
-    let ctx = NSGraphicsContext.current!.cgContext
-    ctx.saveGState()
-    defer { ctx.restoreGState() }
-    ctx.translateBy(x:x,y:y)
-    ctx.setShouldAntialias(false)
-    func box(_ x:Int,_ y:Int,_ w:Int,_ h:Int,_ c:Int) {
-        fill(NSRect(x:x,y:y,width:w,height:h),rgb(c))
-    }
-    let k = 0x121222, blue = 0x174de5, cyan = 0x00efef, gold = 0xffbf00
-    box(0,1,16,11,k);box(1,0,14,13,k);box(1,1,14,11,blue);box(1,1,14,1,cyan);box(2,12,5,2,k);box(2,14,3,1,k);box(2,15,1,1,k);box(3,12,2,1,blue)
-    for i in 0..<8 {
-        let a = 8-i*3/4
-        box(a-1,i,7,2,k);box(a,i,5,1,gold);box(a,i,1,1,0xffff00)
-    }
-    for i in 0..<9 {
-        let a = 8-i/2
-        box(a-1,i+6,7-i/2,2,k);box(a,i+6,5-i/2,1,0xffff00)
-    }
-}

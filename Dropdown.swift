@@ -19,7 +19,7 @@ final class Dropdown:NSView {
     override var isFlipped:Bool { true }
     override var isOpaque:Bool { true }
 
-    func present(_ menu:NSMenu, on desk:NSView, x:CGFloat, y:CGFloat, width fixed:CGFloat? = nil) {
+    func present(_ menu:NSMenu, on desk:NSView, x:CGFloat, y:CGFloat, width fixed:CGFloat? = nil, alignRight:Bool = false) {
         dismiss()
         entries = menu.items.filter { !$0.isSeparatorItem }
         selected = -1
@@ -29,13 +29,14 @@ final class Dropdown:NSView {
             (item.title as NSString).size(withAttributes:[.font:menuFont]).width
                 + (item.image == nil ? 0 : 23) + (item.keyEquivalent.isEmpty ? 0 : 44)
         }.max() ?? 0
-        let width = fixed ?? min(350,max(194,widest+2*(edge+padding)))
+        let width = ceil(fixed ?? min(350,max(194,widest+2*(edge+padding))))
         let fullHeight = 2*edge+CGFloat(entries.count)*rowHeight
         let top = desk.isFlipped ? y : max(2,min(y,desk.bounds.height-fullHeight-2))
         let available = desk.bounds.height-top-2
         limit = fullHeight <= available ? entries.count : max(1,Int((available-2*edge)/rowHeight))
         let menuHeight = min(fullHeight,CGFloat(limit)*rowHeight+2*edge)
-        frame = NSRect(x:min(x,desk.bounds.width-width-2),y:desk.isFlipped ? top : desk.bounds.height-top-menuHeight,width:ceil(width),height:menuHeight)
+        let origin = alignRight ? x-width : x
+        frame = NSRect(x:min(origin,desk.bounds.width-width-2),y:desk.isFlipped ? top : desk.bounds.height-top-menuHeight,width:width,height:menuHeight)
         source = (desk as? Desk)?.keys.first { $0.kind == "menu" && $0.frame.minX == x && y == $0.frame.maxY }
         source?.highlight(true)
         NSAnimationContext.runAnimationGroup { context in
